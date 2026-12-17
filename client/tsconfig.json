@@ -1,11 +1,16 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["bun-types", "react", "react-dom"],
     "rootDir": "..",
     "tsBuildInfoFile": "./.tsbuildinfo.client",
+    // The vendored Liquid Glass components (src/components/liquid-glass,
+    // copied verbatim from bilalgursen/liquid-glass, MIT) are not written
+    // under noUncheckedIndexedAccess and must not be edited; the rest of
+    // the client keeps every other strict flag from tsconfig.base.json.
+    "noUncheckedIndexedAccess": false,
     "paths": {
       "@space/server/*": ["../server/src/*"],
       "@space/privileged": ["../server/.generated/privileged.contract"]

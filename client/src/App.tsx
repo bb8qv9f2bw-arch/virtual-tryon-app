@@ -14,6 +14,8 @@ Check,
 ChevronRight,
 ExternalLink,
 Footprints,
+Gem,
+Glasses,
 ImagePlus,
 Layers,
 Loader2,
@@ -28,6 +30,7 @@ Ruler,
 ScanFace,
 Search,
 Shirt,
+ShoppingBag,
 Sparkles,
 Star,
 SlidersHorizontal,
@@ -57,7 +60,9 @@ type Profile = NonNullable<State["profile"]>;
 type Item = State["items"][number];
 type Selection = State["selection"];
 type Status = Item["status"];
-type Slot = "outer" | "tops" | "bottoms" | "shoes";
+type Slot =
+  | "outer" | "tops" | "bottoms" | "shoes"
+  | "bag" | "necklace" | "cap" | "eyewear";
 type Angle =
   | "front" | "deg30" | "deg60" | "right" | "deg120" | "deg150"
   | "back" | "deg210" | "deg240" | "left" | "deg300" | "deg330";
@@ -105,17 +110,73 @@ const CATEGORY_LABEL: Record<Item["category"], string> = {
   bottoms: "ボトムス",
   outer: "アウター",
   shoes: "シューズ",
+  bag: "バッグ",
+  necklace: "ネックレス",
+  cap: "キャップ",
+  eyewear: "アイウェア",
   onepiece: "ワンピース",
-  accessory: "小物",
+  accessory: "その他小物",
   other: "その他",
 };
 
-const SLOTS: { slot: Slot; label: string; defaultLabel: string; key: keyof Selection }[] = [
-  { slot: "outer", label: "アウター", defaultLabel: "なし", key: "outerId" },
-  { slot: "tops", label: "トップス", defaultLabel: "黒Tシャツ", key: "topsId" },
-  { slot: "bottoms", label: "ボトムス", defaultLabel: "黒デニム", key: "bottomsId" },
-  { slot: "shoes", label: "シューズ", defaultLabel: "黒シューズ", key: "shoesId" },
+// Clothing slots fall back to the black base outfit; accessory slots
+// (group "accessory") fall back to wearing nothing.
+const SLOTS: {
+  slot: Slot;
+  label: string;
+  defaultLabel: string;
+  key: keyof Selection;
+  group: "clothes" | "accessory";
+}[] = [
+  { slot: "outer", label: "アウター", defaultLabel: "なし", key: "outerId", group: "clothes" },
+  { slot: "tops", label: "トップス", defaultLabel: "黒Tシャツ", key: "topsId", group: "clothes" },
+  { slot: "bottoms", label: "ボトムス", defaultLabel: "黒デニム", key: "bottomsId", group: "clothes" },
+  { slot: "shoes", label: "シューズ", defaultLabel: "黒シューズ", key: "shoesId", group: "clothes" },
+  { slot: "bag", label: "バッグ", defaultLabel: "なし", key: "bagId", group: "accessory" },
+  { slot: "necklace", label: "ネックレス", defaultLabel: "なし", key: "necklaceId", group: "accessory" },
+  { slot: "cap", label: "キャップ", defaultLabel: "なし", key: "capId", group: "accessory" },
+  { slot: "eyewear", label: "アイウェア", defaultLabel: "なし", key: "eyewearId", group: "accessory" },
 ];
+
+function isAccessorySlot(slot: Slot): boolean {
+  return SLOTS.find((s) => s.slot === slot)?.group === "accessory";
+}
+
+// Lucide has no baseball-cap icon; draw one in the same stroke style.
+function SlotIcon({ slot, size = 20 }: { slot: Slot; size?: number }) {
+  switch (slot) {
+    case "shoes":
+      return <Footprints size={size} aria-hidden />;
+    case "outer":
+      return <Layers size={size} aria-hidden />;
+    case "bag":
+      return <ShoppingBag size={size} aria-hidden />;
+    case "necklace":
+      return <Gem size={size} aria-hidden />;
+    case "eyewear":
+      return <Glasses size={size} aria-hidden />;
+    case "cap":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden
+        >
+          <path d="M4 16a8 8 0 0 1 16 0" />
+          <path d="M2 16h20" />
+          <path d="M12 8v8" />
+        </svg>
+      );
+    default:
+      return <Shirt size={size} aria-hidden />;
+  }
+}
 
 // 12-direction turntable at 30-degree steps.
 const ANGLES: { angle: Angle; label: string; deg: number }[] = [
@@ -149,14 +210,11 @@ function errText(error: unknown): string {
 }
 
 function sameSelection(a: Selection, b: Selection): boolean {
-  return (
-    a.outerId === b.outerId && a.topsId === b.topsId &&
-    a.bottomsId === b.bottomsId && a.shoesId === b.shoesId
-  );
+  return SLOTS.every(({ key }) => a[key] === b[key]);
 }
 
 function isDefaultSelection(s: Selection): boolean {
-  return s.outerId === null && s.topsId === null && s.bottomsId === null && s.shoesId === null;
+  return SLOTS.every(({ key }) => s[key] === null);
 }
 
 function missingAngles(views: Views): Angle[] {
@@ -269,6 +327,7 @@ export function App() {
   const renders = state.data?.renders ?? [];
   const selection: Selection = state.data?.selection ?? {
     outerId: null, topsId: null, bottomsId: null, shoesId: null,
+    bagId: null, necklaceId: null, capId: null, eyewearId: null,
   };
   const hasAvatarBase = Boolean(profile?.appearanceDesc?.trim());
   const detailItem = items.find((i) => i.id === detailId) ?? null;
@@ -305,7 +364,7 @@ export function App() {
   // Ghost word behind the stage subject: the most prominent equipped
   // piece's brand (or name), falling back to TRY ON.
   const ghostWord = (() => {
-    for (const slot of ["outer", "tops", "bottoms", "shoes"] as Slot[]) {
+    for (const { slot } of SLOTS) {
       const item = equipped(slot);
       const word = item?.brand.trim() || item?.name.trim();
       if (word) return word;
@@ -526,7 +585,7 @@ export function App() {
     wardrobeTab === "all"
       ? true
       : wardrobeTab === "other"
-        ? !["outer", "tops", "bottoms", "shoes"].includes(i.category)
+        ? !SLOTS.some(({ slot }) => slot === i.category)
         : i.category === wardrobeTab,
   );
 
@@ -1024,15 +1083,15 @@ export function App() {
                   {historyAvailable && (
                     <button type="button" className="metal-dark w-full rounded-xl py-3" disabled={busy}
                       onClick={() => {
-                        const {outerId, topsId, bottomsId, shoesId} = history;
-                        setSelection.mutate({outerId, topsId, bottomsId, shoesId}, {onSuccess: () => setHistoryId(null)});
+                        const {outerId, topsId, bottomsId, shoesId, bagId, necklaceId, capId, eyewearId} = history;
+                        setSelection.mutate({outerId, topsId, bottomsId, shoesId, bagId, necklaceId, capId, eyewearId}, {onSuccess: () => setHistoryId(null)});
                       }}>この組み合わせを現在のアバターで試す</button>
                   )}
                   <button type="button" className="w-full py-2" onClick={() => setHistoryId(null)}>現在のコーデに戻る</button>
                 </div>
               )}
               <div className="mt-6" role="group" aria-label="着せ替えスロット">
-                {SLOTS.map(({ slot, label, defaultLabel }) => {
+                {SLOTS.filter(({ group }) => group === "clothes").map(({ slot, label, defaultLabel }) => {
                   const item = equipped(slot);
                   return (
                     <button
@@ -1045,12 +1104,8 @@ export function App() {
                       <span className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-[var(--surface-alt)] text-[var(--dim)]">
                         {item ? (
                           <img src={item.sourceUrl} alt="" className="h-full w-full object-cover" />
-                        ) : slot === "shoes" ? (
-                          <Footprints size={20} aria-hidden />
-                        ) : slot === "outer" ? (
-                          <Layers size={20} aria-hidden />
                         ) : (
-                          <Shirt size={20} aria-hidden />
+                          <SlotIcon slot={slot} />
                         )}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -1075,8 +1130,49 @@ export function App() {
                   );
                 })}
               </div>
+              <div className="mt-5" role="group" aria-label="小物スロット">
+                <p className="flex items-baseline gap-2 text-sm font-semibold">
+                  小物
+                  <span className="text-xs font-normal text-[var(--dim)]">選ばなければ「なし」になるよ</span>
+                </p>
+                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                  {SLOTS.filter(({ group }) => group === "accessory").map(({ slot, label, defaultLabel }) => {
+                    const item = equipped(slot);
+                    return (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setSheet(slot)}
+                        aria-label={`${label}を選ぶ（現在：${item?.name || defaultLabel}）`}
+                        className={`flex min-w-0 items-center gap-2.5 rounded-[var(--radius)] border px-2.5 py-2.5 text-left ${
+                          item ? "border-[var(--text)]" : "border-[var(--border)]"
+                        }`}
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-[var(--surface-alt)] text-[var(--dim)]">
+                          {item ? (
+                            <img src={item.sourceUrl} alt="" className="h-full w-full object-cover" />
+                          ) : (
+                            <SlotIcon slot={slot} size={18} />
+                          )}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs text-[var(--dim)]">{label}</span>
+                          <span
+                            className={`block truncate text-sm ${
+                              item ? "font-semibold" : "text-[var(--dim)]"
+                            }`}
+                          >
+                            {item?.name || defaultLabel}
+                          </span>
+                        </span>
+                        {item && <Check size={16} className="shrink-0" aria-hidden />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <p className="mt-2 text-xs text-[var(--dim)]">
-                行をタップして着せ替え。選んでない所は黒T・黒デニム・黒シューズになるよ
+                タップして着せ替え。服の選んでない所は黒T・黒デニム・黒シューズ、小物は「なし」になるよ
               </p>
 
               {hasSavedAvatar ? (
@@ -1292,7 +1388,9 @@ export function App() {
                 <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 border-b border-[var(--border)]" role="group" aria-label="カテゴリ絞り込み">
                   {([
                     ["all", "すべて"], ["outer", "アウター"], ["tops", "トップス"],
-                    ["bottoms", "ボトムス"], ["shoes", "シューズ"], ["other", "その他"],
+                    ["bottoms", "ボトムス"], ["shoes", "シューズ"],
+                    ["bag", "バッグ"], ["necklace", "ネックレス"],
+                    ["cap", "キャップ"], ["eyewear", "アイウェア"], ["other", "その他"],
                   ] as const).map(([value, label]) => (
                     <button
                       key={value}
@@ -1313,14 +1411,14 @@ export function App() {
                 {items.length === 0 ? (
                   <div className="mt-6 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-5 py-10 text-center">
                     <Shirt size={28} className="mx-auto text-[var(--dim)]" aria-hidden />
-                    <p className="mt-3 font-semibold">まだ服がないよ</p>
+                    <p className="mt-3 font-semibold">まだアイテムがないよ</p>
                     <p className="mx-auto mt-1 max-w-xs text-sm leading-relaxed text-[var(--dim)]">
-                      メルカリとかで気になった服のスクショを追加すると、スロットに着せ替えできるようになるよ。寸法が写ってない時は自動で検索して調べるよ。
+                      メルカリとかで気になった服やバッグ・ネックレス・キャップ・アイウェアのスクショを追加すると、スロットに着せ替えできるようになるよ。寸法が写ってない時は自動で検索して調べるよ。
                     </p>
                   </div>
                 ) : visibleItems.length === 0 ? (
                   <p className="mt-8 text-center text-sm text-[var(--dim)]">
-                    このカテゴリの服はまだないよ
+                    このカテゴリのアイテムはまだないよ
                   </p>
                 ) : (
                   <ul className="mt-4 grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3">
@@ -1349,7 +1447,7 @@ export function App() {
                               />
                               {isEquipped && (
                                 <span className="absolute left-2 top-2 rounded-[8px] metal-dark px-2 py-0.5 text-xs font-semibold text-[var(--on-accent)]">
-                                  着用中
+                                  {isAccessorySlot(item.category as Slot) ? "装着中" : "着用中"}
                                 </span>
                               )}
                               {item.dimensionsText ? (
@@ -2583,7 +2681,7 @@ function AddItemButton({
   return (
     <span className={big ? "block w-full" : "inline-block shrink-0"}>
       <label
-        aria-label="服のスクリーンショットを選ぶ"
+        aria-label="アイテムのスクリーンショットを選ぶ"
         aria-disabled={create.isPending || undefined}
         className={
           big
@@ -2594,7 +2692,7 @@ function AddItemButton({
         <input
           type="file"
           accept="image/*"
-          aria-label="服のスクリーンショットを選ぶ"
+          aria-label="アイテムのスクリーンショットを選ぶ"
           disabled={create.isPending}
           className="sr-only"
           onChange={onPick}
@@ -2602,10 +2700,10 @@ function AddItemButton({
         {big ? (
           preview ? (
             <>
-              <img src={preview} alt="選んだ服のスクリーンショット" className="max-h-64 w-full object-contain" />
+              <img src={preview} alt="選んだアイテムのスクリーンショット" className="max-h-64 w-full object-contain" />
               <span className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 px-4 text-center font-semibold text-white">
                 <Loader2 size={26} className="animate-spin" aria-hidden />
-                服を解析中…寸法がなければ検索もするよ
+                アイテムを解析中…寸法がなければ検索もするよ
               </span>
             </>
           ) : (
@@ -2662,11 +2760,17 @@ function SlotPicker({
         }`}
       >
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black text-white">
-          {slot === "shoes" ? <Footprints size={20} aria-hidden /> : slot === "outer" ? <Layers size={20} aria-hidden /> : <Shirt size={20} aria-hidden />}
+          <SlotIcon slot={slot} />
         </span>
         <span className="flex-1">
-          <span className="block font-semibold">デフォルト（{meta?.defaultLabel}）</span>
-          <span className="block text-sm text-[var(--dim)]">何も選ばない時はこれになるよ</span>
+          <span className="block font-semibold">
+            {isAccessorySlot(slot) ? "なし" : `デフォルト（${meta?.defaultLabel}）`}
+          </span>
+          <span className="block text-sm text-[var(--dim)]">
+            {isAccessorySlot(slot)
+              ? "この小物なしで生成するよ"
+              : "何も選ばない時はこれになるよ"}
+          </span>
         </span>
         {equippedId === null && <Check size={20} aria-hidden />}
       </button>
@@ -2679,7 +2783,7 @@ function SlotPicker({
                 type="button"
                 onClick={() => onEquip(item.id)}
                 aria-pressed={equippedId === item.id}
-                aria-label={`${item.name || "アイテム"}を着せる`}
+                aria-label={`${item.name || "アイテム"}を${isAccessorySlot(slot) ? "合わせる" : "着せる"}`}
                 className={`block w-full overflow-hidden rounded-[var(--radius)] border-2 text-left ${
                   equippedId === item.id ? "border-[var(--text)]" : "border-transparent"
                 }`}
@@ -2688,7 +2792,7 @@ function SlotPicker({
                   <img src={item.sourceUrl} alt="" className="aspect-square w-full object-cover" loading="lazy" />
                   {equippedId === item.id && (
                     <span className="absolute left-2 top-2 rounded-[8px] metal-dark px-2 py-0.5 text-xs font-semibold text-[var(--on-accent)]">
-                      着用中
+                      {isAccessorySlot(slot) ? "装着中" : "着用中"}
                     </span>
                   )}
                   {item.dimensionsText && (
@@ -2721,7 +2825,7 @@ function SlotPicker({
       <div className="mt-5">
         <AddItemButton
           big
-          label={`新しい${meta?.label ?? "服"}のスクショを追加`}
+          label={`新しい${meta?.label ?? "アイテム"}のスクショを追加`}
           categoryHint={slot}
           onCreated={onCreated}
           onError={(m) => {
@@ -3006,9 +3110,7 @@ function ItemDetail({
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const slot: Slot | null =
-    category === "outer" || category === "tops" || category === "bottoms" || category === "shoes"
-      ? category
-      : null;
+    SLOTS.some(({ slot: s }) => s === category) ? (category as Slot) : null;
   const isEquipped = slot !== null &&
     selection[SLOTS.find((s) => s.slot === slot)?.key ?? "topsId"] === item.id;
 
@@ -3105,7 +3207,7 @@ function ItemDetail({
         {tryOn.isPending || tryOnPending ? (
           <><Loader2 size={18} className="animate-spin" aria-hidden />写真を参照して試着生成中…数分かかるよ</>
         ) : (
-          <><Sparkles size={18} aria-hidden />{item.resultUrl ? "単品試着を再生成" : "この服だけで試着生成"}</>
+          <><Sparkles size={18} aria-hidden />{item.resultUrl ? "単品試着を再生成" : "このアイテムだけで試着生成"}</>
         )}
       </button>
 
@@ -3116,8 +3218,12 @@ function ItemDetail({
           disabled={isEquipped}
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-[var(--radius)] metal-dark py-3.5 font-semibold text-[var(--on-accent)] disabled:opacity-50"
         >
-          <Shirt size={18} aria-hidden />
-          {isEquipped ? "着用中だよ" : `${CATEGORY_LABEL[slot]}スロットに着せる`}
+          <SlotIcon slot={slot} size={18} />
+          {isEquipped
+            ? isAccessorySlot(slot) ? "装着中だよ" : "着用中だよ"
+            : isAccessorySlot(slot)
+              ? `${CATEGORY_LABEL[slot]}をコーデに合わせる`
+              : `${CATEGORY_LABEL[slot]}スロットに着せる`}
         </button>
       )}
 
@@ -3133,7 +3239,17 @@ function ItemDetail({
             id="detail-dimensions"
             {...FIELDS.updateItem.dimensionsText}
             rows={2}
-            placeholder="例：L 着丈72cm / 身幅58.5cm / 肩幅54cm / 袖丈55cm"
+            placeholder={
+              category === "bag"
+                ? "例：縦25cm / 横35cm / マチ12cm / ショルダー110cm"
+                : category === "necklace"
+                  ? "例：チェーン45cm / ペンダント縦2cm×横1.5cm"
+                  : category === "cap"
+                    ? "例：頭囲57〜59cm / つば7cm"
+                    : category === "eyewear"
+                      ? "例：レンズ幅52mm / ブリッジ20mm / テンプル145mm / 全幅140mm"
+                      : "例：L 着丈72cm / 身幅58.5cm / 肩幅54cm / 袖丈55cm"
+            }
             value={dimensions}
             onChange={(e) => setDimensions(e.target.value)}
             className={`${inputClass} leading-relaxed`}
@@ -3298,7 +3414,7 @@ function ItemDetail({
         />
       </div>
       <div className="mt-3">
-        <FieldLabel htmlFor="detail-desc">服の特徴（生成用テキスト）</FieldLabel>
+        <FieldLabel htmlFor="detail-desc">アイテムの特徴（生成用テキスト）</FieldLabel>
         <textarea
           id="detail-desc"
           {...FIELDS.updateItem.garmentDesc}

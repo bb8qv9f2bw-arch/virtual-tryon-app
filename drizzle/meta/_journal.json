@@ -57,6 +57,13 @@
       "when": 1797524256905,
       "tag": "0008_generation_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797529670881,
+      "tag": "0009_accessory_slots_bag_necklace_cap_eyewear",
+      "breakpoints": true
     }
   ]
 }

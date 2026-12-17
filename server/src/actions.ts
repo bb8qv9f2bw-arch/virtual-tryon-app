@@ -12,11 +12,18 @@ const categoryEnum = z.enum([
   "bottoms",
   "outer",
   "shoes",
+  "bag",
+  "necklace",
+  "cap",
+  "eyewear",
   "onepiece",
   "accessory",
   "other",
 ]);
-const slotEnum = z.enum(["outer", "tops", "bottoms", "shoes"]);
+const slotEnum = z.enum([
+  "outer", "tops", "bottoms", "shoes",
+  "bag", "necklace", "cap", "eyewear",
+]);
 // 12-direction turntable at 30-degree steps. The cardinal views keep their
 // original names/columns; the in-between views are deg30…deg330 and live in
 // JSON maps on profile/renders.
@@ -68,6 +75,10 @@ const selectionOut = z.object({
   topsId: z.number().nullable(),
   bottomsId: z.number().nullable(),
   shoesId: z.number().nullable(),
+  bagId: z.number().nullable(),
+  necklaceId: z.number().nullable(),
+  capId: z.number().nullable(),
+  eyewearId: z.number().nullable(),
 });
 
 const hairstyleEnum = z.enum([
@@ -237,6 +248,10 @@ const renderOut = z.object({
   topsId: z.number().nullable(),
   bottomsId: z.number().nullable(),
   shoesId: z.number().nullable(),
+  bagId: z.number().nullable(),
+  necklaceId: z.number().nullable(),
+  capId: z.number().nullable(),
+  eyewearId: z.number().nullable(),
   views: viewsOut,
   hairstyle: z.string(),
   baseAvatarSavedAt: z.string().nullable(),
@@ -474,7 +489,10 @@ function inputKey(profile: ProfileRow, items: ItemRow[]) {
   ]);
 }
 
-const slots = ["outer", "tops", "bottoms", "shoes"] as const;
+const slots = [
+  "outer", "tops", "bottoms", "shoes",
+  "bag", "necklace", "cap", "eyewear",
+] as const;
 
 function selectedItems(selection: Selection, items: ItemRow[]) {
   const chosen: ItemRow[] = [];
@@ -505,6 +523,10 @@ async function renderToOut(ctx: Ctx, row: RenderRow, current = true) {
     topsId: row.topsId,
     bottomsId: row.bottomsId,
     shoesId: row.shoesId,
+    bagId: row.bagId,
+    necklaceId: row.necklaceId,
+    capId: row.capId,
+    eyewearId: row.eyewearId,
     views: await viewsToOut(ctx, renderViewKeys(row)),
     hairstyle: row.hairstyle,
     baseAvatarSavedAt: row.baseAvatarSavedAt?.toISOString() ?? null,
@@ -573,11 +595,17 @@ function personFragment(profile: ProfileRow): string {
 }
 
 // Default outfit for slots the user has not picked anything for.
+// Clothing falls back to the black base outfit; accessories fall back to
+// nothing at all (explicitly absent in the prompt, see outfitFragment).
 const DEFAULT_SLOT_TEXT: Record<Slot, string> = {
   outer: "",
   tops: "a plain black crew-neck t-shirt with a regular fit",
   bottoms: "plain black straight-leg denim jeans with a regular fit",
   shoes: "plain black low-top sneakers",
+  bag: "",
+  necklace: "",
+  cap: "",
+  eyewear: "",
 };
 
 function itemFragment(item: ItemRow): string {
@@ -588,13 +616,63 @@ function itemFragment(item: ItemRow): string {
   // fitNote carries the English interpretation of where things fall.
   if (item.dimensionsText.trim()) {
     parts.push(
-      `actual garment measurements (full size-chart values, reproduce these proportions exactly): ${item.dimensionsText.trim()}`,
+      `actual product measurements (full size-chart values, reproduce these proportions and this scale exactly): ${item.dimensionsText.trim()}`,
     );
   }
   if (item.fitNote.trim()) {
     parts.push(`fit guidance from those measurements: ${item.fitNote.trim()}`);
   }
   return parts.filter(Boolean).join(", ");
+}
+
+// Accessory placement wording. Each accessory slot is either worn exactly
+// as described or explicitly absent, so the model never invents a bag/cap
+// of its own and never drops a chosen one. Carry/wear side and position are
+// pinned (with a deterministic default when the description is silent) so
+// the 12 independently generated turntable frames agree with each other:
+// the bag stays on the same side of the body and is occluded naturally
+// when that side turns away, the cap brim points where the face points,
+// eyewear lenses never appear on the back of the head, and so on.
+function accessoryFragment(
+  equipped: Partial<Record<Slot, ItemRow | null>>,
+): string {
+  const parts: string[] = [];
+  if (equipped.bag) {
+    parts.push(
+      `Bag: carrying ${itemFragment(equipped.bag)}. ` +
+      `Carry it exactly the way its description and reference photo indicate (hand-held by its handles, on one shoulder, crossbody with the strap across the torso, as a backpack on both shoulders, or at the waist); if the carrying style or side is not specified, use the most natural style for this bag type on the person's RIGHT side (a crossbody strap then runs over the left shoulder with the bag resting at the right hip, a hand-held bag hangs from the right hand down by the side with that hand gripping the handle). ` +
+      `Whichever side it is on, it stays on that same side of the body in every turntable frame and rotates with the body: fully visible when that side faces the camera, seen edge-on in profile, mostly occluded behind the body (only the strap and a sliver of the bag showing) when the opposite side faces the camera, and hanging behind the hip/shoulder with the strap crossing the back in back views. Never switch it to the camera side, never duplicate it, and keep its size true to its measurements against the torso and hip — do not enlarge or shrink it for visibility. The strap, if any, lies over the outer layer.`,
+    );
+  }
+  if (equipped.necklace) {
+    parts.push(
+      `Necklace: wearing ${itemFragment(equipped.necklace)} around the neck, the chain sitting naturally on the neck and collarbones and the pendant (if any) resting flat and centered on the chest over the upper-body clothing, at the drop point its chain length implies. In profile views the chain follows the neck and the pendant hangs at the chest edge; in back views only the chain around the back of the neck is visible and the pendant is not. Keep its scale true to its measurements; do not enlarge it.`,
+    );
+  }
+  if (equipped.cap) {
+    parts.push(
+      `Cap: wearing ${itemFragment(equipped.cap)} on the head, fitted naturally over the hair with the hair below the cap (sides, back, fringe) keeping the same hairstyle and color. Unless its description says otherwise, it is worn forwards with the brim pointing the same direction the face points, sitting above the eyebrows without covering the eyes. The brim rotates with the head: pointing toward the camera in front views, in profile in side views, and not visible (only the back panels and strap of the cap) in back views. Keep its size true to its measurements against the head; do not enlarge it.`,
+    );
+  }
+  if (equipped.eyewear) {
+    parts.push(
+      `Eyewear: wearing ${itemFragment(equipped.eyewear)} on the face, the bridge resting on the nose, the lenses centered in front of the eyes at eye level, and the temple arms running back over the ears (under the sides of a cap if one is worn, with the cap brim above the frame). In profile views one lens and the temple arm to the ear are visible; in back views the lenses are not visible at all, only the temple tips at the ears. The face identity underneath stays exactly the same. Keep the frame width true to its measurements against the face; do not enlarge it.`,
+    );
+  }
+  const absent = (
+    [
+      ["bag", "no bag"],
+      ["necklace", "no necklace or chain"],
+      ["cap", "no cap or hat"],
+      ["eyewear", "no glasses or sunglasses"],
+    ] as [Slot, string][]
+  )
+    .filter(([slot]) => !equipped[slot])
+    .map(([, text]) => text);
+  if (absent.length > 0) {
+    parts.push(`Accessories not worn: ${absent.join(", ")} — do not add any.`);
+  }
+  return parts.join(" ");
 }
 
 function outfitFragment(
@@ -609,9 +687,9 @@ function outfitFragment(
     ? `wearing as the outer layer: ${outer}, worn over ${tops}`
     : `wearing on the upper body: ${tops}, no outerwear`;
   const heightNote = heightCm
-    ? ` The wearer is ${Math.round(heightCm)}cm tall; use any garment measurements above to place hems and lengths at the correct height on this body.`
+    ? ` The wearer is ${Math.round(heightCm)}cm tall; use any measurements above to place hems and lengths at the correct height on this body and to scale accessories (bag against torso/hip, necklace drop on the chest, cap against the head, eyewear against the face) at their true size.`
     : "";
-  return `${upper}. Lower body: ${bottoms}. On the feet: ${shoes}.${heightNote} Every garment must match its description exactly in color, silhouette, length and details, including how it looks from this viewing angle.`;
+  return `${upper}. Lower body: ${bottoms}. On the feet: ${shoes}. ${accessoryFragment(equipped)}${heightNote} Every garment and accessory must match its description exactly in color, silhouette, length, scale and details, including how it looks from this viewing angle, and must be identical in all 12 turntable frames.`;
 }
 
 // Precise body orientation per turntable step. 0deg faces the camera;
@@ -658,7 +736,7 @@ type BaseReference =
 // Fixed turntable framing, identical for every angle and every generation,
 // so background size and subject scale never jump while rotating.
 const FRAMING_SPEC =
-  "FIXED FRAMING (identical in every frame): vertical 2:3 portrait canvas, the person's full body height occupies exactly 88% of the frame height, the top of the head sits at 6% of the frame height from the top edge, the soles of the shoes sit at 94% of the frame height, the body is horizontally centered, camera at chest height, same camera distance in every frame, plain solid light-gray studio background (hex #EDEDEF) filling the whole frame with no gradient, no vignette, no floor line, no props, soft even daylight, same lighting in every frame. ";
+  "FIXED FRAMING (identical in every frame): vertical 2:3 portrait canvas, the person's full body height occupies exactly 88% of the frame height, the top of the head sits at 6% of the frame height from the top edge, the soles of the shoes sit at 94% of the frame height, the body is horizontally centered, camera at chest height, same camera distance in every frame, plain solid light-gray studio background (hex #EDEDEF) filling the whole frame with no gradient, no vignette, no floor line, no props other than a bag or accessory explicitly described below, soft even daylight, same lighting in every frame. ";
 
 function studioPrompt(
   profile: ProfileRow,
@@ -676,14 +754,14 @@ function studioPrompt(
   let identity: string;
   if (base.kind === "saved-same-angle") {
     identity =
-      `The first reference image is this person's saved avatar: a full-body studio photo of the exact same person wearing a plain black t-shirt and black denim jeans, shot from the same ${deg}-degree angle as the image you must generate. Treat that saved avatar as the fixed base and change ONLY the clothing. ` +
+      `The first reference image is this person's saved avatar: a full-body studio photo of the exact same person wearing a plain black t-shirt and black denim jeans, shot from the same ${deg}-degree angle as the image you must generate. Treat that saved avatar as the fixed base and change ONLY the clothing and accessories. ` +
       keepPerson +
-      "Replace the black t-shirt and black denim with the outfit described below, keeping the same person underneath. ";
+      "Replace the black t-shirt and black denim with the outfit described below and add or remove accessories exactly as described below, keeping the same person underneath. ";
   } else if (base.kind === "saved-neighbor-angle") {
     identity =
-      `The first reference image is this person's saved avatar: a full-body studio photo of the exact same person wearing a plain black t-shirt and black denim jeans, shot from ${base.baseDeg} degrees. Generate the exact same person rotated to ${deg} degrees, changing ONLY the clothing and the rotation. ` +
+      `The first reference image is this person's saved avatar: a full-body studio photo of the exact same person wearing a plain black t-shirt and black denim jeans, shot from ${base.baseDeg} degrees. Generate the exact same person rotated to ${deg} degrees, changing ONLY the clothing, the accessories and the rotation. ` +
       keepPerson +
-      "Replace the black t-shirt and black denim with the outfit described below, keeping the same person underneath. ";
+      "Replace the black t-shirt and black denim with the outfit described below and add or remove accessories exactly as described below, keeping the same person underneath. ";
   } else if (base.kind === "saved-fill") {
     identity =
       `The first ${base.baseDegs.length} reference image(s) are this person's saved avatar: full-body studio photos of the exact same person wearing a plain black t-shirt, black denim jeans and black sneakers, shot from ${base.baseDegs.join(" and ")} degrees. Generate the exact same person, in the exact same black t-shirt, black denim jeans and black sneakers, rotated to exactly ${deg} degrees — this is one frame of a 12-direction turntable, so the rotation must sit precisely between the reference angles. Change ONLY the rotation; do not change the clothing. ` +
@@ -700,7 +778,7 @@ function studioPrompt(
   }
   const garmentRefs =
     garmentReferenceCount > 0
-      ? `The remaining ${garmentReferenceCount} reference image(s) are product photos/screenshots of the exact garments to wear; reproduce those garments faithfully (color, pattern, silhouette, details) and ignore any shop UI, text overlays, backgrounds or other models in them. `
+      ? `The remaining ${garmentReferenceCount} reference image(s) are product photos/screenshots of the exact garments and accessories to wear or carry; reproduce each item faithfully (color, pattern, silhouette, scale, details, and for a bag its handles/strap and how it is carried, for a cap its brim and panels, for eyewear its frame and lens shape, for a necklace its chain and pendant) and ignore any shop UI, text overlays, backgrounds or other models in them. `
       : "";
   const hairstyleText =
     base.kind === "photos" || base.kind === "variation"
@@ -794,7 +872,7 @@ async function launchTask(
   if (!useSavedBase && photos.length === 0) {
     throw new Error("先に自分の写真を登録してね。写真を参照して生成するよ");
   }
-  const garmentItems = (["outer", "tops", "bottoms", "shoes"] as Slot[])
+  const garmentItems = slots
     .map((slot) => equipped[slot])
     .filter((item): item is ItemRow => Boolean(item));
   const garmentKeys = garmentItems.map((item) => item.sourceBlobKey);
@@ -846,7 +924,7 @@ async function launchTask(
       : job.kind === "saved-avatar"
       ? `保存済みアバター（黒T・黒デニム）の既存方向を土台の参照画像として、不足している方向だけを追加生成する方式です。既存方向は作り直さず、顔・髪型・体型・服装（黒T・黒デニム・黒シューズ）を同一に保ってください。文章だけの生成は禁止です。`
       : useSavedBase
-        ? `保存済みアバター（黒T・黒デニム）を土台の参照画像として使い、服だけを着せ替える方式です。顔・髪型・体型を新規生成しないでください。文章だけの生成は禁止です。`
+        ? `保存済みアバター（黒T・黒デニム）を土台の参照画像として使い、服と小物（バッグ・ネックレス・キャップ・アイウェア）だけを着せ替える方式です。顔・髪型・体型を新規生成しないでください。小物はプロンプトの指定どおり、持ち方・着ける位置・大きさ感を12方向すべてで一貫させてください（バッグは体の同じ側に固定し、反対側を向いた方向では体に隠れて見えるのが正解です。カメラ側へ移さないでください）。文章だけの生成は禁止です。`
         : `ユーザーの登録写真を identity reference として直接渡して生成する方式です。文章だけの生成は禁止です。`;
   const message = [
     `バーチャル試着アプリ（slug: ${ctx.slug}）の生成ジョブ #${job.id} を実行してください。`,
@@ -1398,7 +1476,9 @@ function sourceUrl(raw: string) {
 // product cannot be identified confidently, the item is marked not_found.
 async function searchDimensions(ctx: Ctx, item: ItemRow, query: string): Promise<ItemRow> {
   const db = database(ctx);
-  const searchQuery = /寸法|サイズ表|着丈|身幅/.test(query) ? query : `${query} サイズ表 寸法`;
+  const searchQuery = /寸法|サイズ表|着丈|身幅|縦|横|マチ|頭囲|レンズ|チェーン/.test(query)
+    ? query
+    : `${query} サイズ表 寸法`;
   let extracted: {
     found: boolean;
     dimensionsText: string;
@@ -1417,14 +1497,14 @@ async function searchDimensions(ctx: Ctx, item: ItemRow, query: string): Promise
       .map((r, i) => `[${i}] ${r.title}\n${(r.snippet ?? "").slice(0, 1600)}`)
       .join("\n\n");
     extracted = await ctx.inference.complete(
-      `You are identifying the exact garment measurements of one clothing product from web search snippets.\n` +
+      `You are identifying the exact measurements of one fashion product (clothing or an accessory such as a bag, necklace, cap, or eyewear) from web search snippets.\n` +
         `Product: brand="${item.brand}", name="${item.name}", size="${item.sizeLabel}", description="${item.garmentDesc}".\n` +
         `Search snippets:\n${snippets}\n\n` +
         `Rules: only report measurements that are explicitly written in the snippets for THIS product. ` +
         `If a size is given for the product, report that size's measurements; otherwise list measurements per size compactly. ` +
         `If the snippets are about a different product, are ambiguous between multiple products, or contain no measurements, set found=false and leave the texts empty. Never estimate or invent numbers. ` +
-        `dimensionsText: compact Japanese text of the measurements (e.g. "L: 着丈72cm / 身幅58.5cm / 肩幅54cm / 袖丈55cm"). ` +
-        `fitNote: the same information as a short English fit description for an image prompt, including where hems would fall. ` +
+        `dimensionsText: compact Japanese text of the measurements, using the fields that apply to this product type (clothing: 着丈/身幅/肩幅/袖丈 or ウエスト/股下/裾幅; bag: 縦/横/マチ and 持ち手 or ショルダーストラップの長さ; necklace: チェーン長さ and ペンダントの大きさ; cap: 頭囲 and つばの長さ; eyewear: レンズ幅/ブリッジ幅/テンプル長さ/全幅). E.g. "L: 着丈72cm / 身幅58.5cm / 肩幅54cm / 袖丈55cm" or "縦25cm / 横35cm / マチ12cm / ショルダー110cm". ` +
+        `fitNote: the same information as a short English description for an image prompt: for clothing, where hems would fall on the body; for a bag, its size against the torso/hip and how it is carried; for a necklace, where the pendant drops on the chest; for a cap, how it fits the head; for eyewear, the frame width against the face. ` +
         `sourceIndices: indices of the snippets the measurements came from.`,
       {
         schema: z.object({
@@ -1486,13 +1566,13 @@ async function equippedFromSelection(
   ctx: Ctx,
   selection: Selection,
 ): Promise<Record<Slot, ItemRow | null>> {
-  const load = async (id: number | null) => (id ? ((await loadItem(ctx, id)) ?? null) : null);
-  return {
-    outer: await load(selection.outerId),
-    tops: await load(selection.topsId),
-    bottoms: await load(selection.bottomsId),
-    shoes: await load(selection.shoesId),
-  };
+  const entries = await Promise.all(
+    slots.map(async (slot) => {
+      const id = selection[`${slot}Id`];
+      return [slot, id ? ((await loadItem(ctx, id)) ?? null) : null] as const;
+    }),
+  );
+  return Object.fromEntries(entries) as Record<Slot, ItemRow | null>;
 }
 
 async function recentJobs(db: Db) {
@@ -1548,6 +1628,10 @@ export const Actions = {
           topsId: state?.topsId ?? null,
           bottomsId: state?.bottomsId ?? null,
           shoesId: state?.shoesId ?? null,
+          bagId: state?.bagId ?? null,
+          necklaceId: state?.necklaceId ?? null,
+          capId: state?.capId ?? null,
+          eyewearId: state?.eyewearId ?? null,
         },
         renders: await Promise.all(renderRows.map(row => renderToOut(ctx, row, renderCurrent(row, profileRow, itemRows)))),
         jobs: jobRows.map(jobToOut),
@@ -2057,7 +2141,7 @@ export const Actions = {
 
   createItem: defineAction({
     description:
-      "Stores a clothing screenshot, analyzes the garment (name, brand, size, price, visible measurements), and when measurements are missing, web-searches the product to find its size chart.",
+      "Stores a clothing or accessory (bag/necklace/cap/eyewear) screenshot, analyzes the item (name, brand, size, price, visible measurements), and when measurements are missing, web-searches the product to find its size chart.",
     request: z.object({
       image: imageArg,
       categoryHint: slotEnum.optional(),
@@ -2079,15 +2163,15 @@ export const Actions = {
       };
       try {
         analyzed = await ctx.inference.complete(
-          "This is a screenshot from an online clothing shop or resale listing (it may include shop UI, price text, a size chart, or a model wearing the item). Identify the main clothing item being sold and read every piece of text visible.\n" +
-            "- description: ONLY the garment in dense English for a text-to-image prompt: what it is, color(s), pattern, silhouette and fit, length, material appearance, and notable details such as collar shape, pockets, buttons, zippers, and logos/text printed on the garment itself. Ignore shop UI, background, and any model.\n" +
+          "This is a screenshot from an online fashion shop or resale listing (it may include shop UI, price text, a size chart, or a model wearing the item). Identify the main item being sold — clothing, shoes, a bag, a necklace, a cap, or eyewear — and read every piece of text visible.\n" +
+            "- description: ONLY the item in dense English for a text-to-image prompt: what it is, color(s), pattern, silhouette and fit, length, material appearance, and notable details. For clothing: collar shape, pockets, buttons, zippers, logos/text printed on the garment itself. For a bag: shape, handles and/or shoulder/crossbody strap, how it is carried (hand-held, shoulder, crossbody, backpack, waist), hardware and closures. For a necklace: chain type and thickness, pendant shape and size. For a cap: panel construction, brim shape and direction, logo. For eyewear: frame shape, color and thickness, lens shape and tint (sunglasses or clear glasses). Ignore shop UI, background, and any model.\n" +
             "- nameJa: a short natural Japanese product name.\n" +
-            "- category: outer (jackets/coats), tops, bottoms, shoes, onepiece, accessory, or other.\n" +
+            "- category: outer (jackets/coats), tops, bottoms, shoes, bag, necklace, cap (caps and hats), eyewear (sunglasses/glasses), onepiece, accessory (other accessories), or other.\n" +
             "- brand: the brand name if readable, otherwise empty string.\n" +
             "- sizeLabel: the listed size if readable (e.g. M, L, 48, 27.5cm), otherwise empty string.\n" +
             "- priceYen: the listed price in yen as an integer if readable, otherwise null.\n" +
-            "- dimensionsText: garment measurements ONLY if a size chart or measurements are actually visible in the screenshot, as compact Japanese text (e.g. \"着丈72cm / 身幅58.5cm\"). If no measurements are visible, empty string. Never estimate.\n" +
-            "- fitNote: English fit description derived from those visible measurements, or empty string when there are none.\n" +
+            "- dimensionsText: measurements ONLY if a size chart or measurements are actually visible in the screenshot, as compact Japanese text using the fields for this product type (clothing: 着丈/身幅; bag: 縦/横/マチ/持ち手・ショルダー長さ; necklace: チェーン長さ/ペンダント; cap: 頭囲/つば; eyewear: レンズ幅/ブリッジ/テンプル/全幅). If no measurements are visible, empty string. Never estimate.\n" +
+            "- fitNote: English fit/scale description derived from those visible measurements (where hems fall, bag size against the body, pendant drop point, cap fit, frame width against the face), or empty string when there are none.\n" +
             "- searchQuery: a Japanese web search query to find this exact product's size chart, built only from identifiable text (brand + product name + size). If the brand/product cannot be identified from the screenshot, empty string.",
           {
             schema: z.object({
@@ -2243,17 +2327,12 @@ export const Actions = {
 
   setSelection: defineAction({
     description:
-      "Sets which wardrobe item is equipped in each dress-up slot (outer/tops/bottoms/shoes); null means the default black item for that slot.",
+      "Sets which wardrobe item is equipped in each dress-up slot (outer/tops/bottoms/shoes/bag/necklace/cap/eyewear); null means the default black item for clothing slots and nothing worn for accessory slots.",
     request: selectionOut,
     response: z.object({ selection: selectionOut }),
     async handler(ctx, args) {
-      const slots: [Slot, number | null][] = [
-        ["outer", args.outerId],
-        ["tops", args.topsId],
-        ["bottoms", args.bottomsId],
-        ["shoes", args.shoesId],
-      ];
-      for (const [slot, id] of slots) {
+      for (const slot of slots) {
+        const id = args[`${slot}Id`];
         if (id === null) continue;
         const item = await loadItem(ctx, id);
         if (!item) throw new Error("選んだアイテムが見つからなかったよ");
@@ -2273,7 +2352,7 @@ export const Actions = {
 
   requestRenderGeneration: defineAction({
     description:
-      "Creates (or reuses) an outfit render for a slot selection plus the selected hairstyle, and starts asynchronous 12-direction (30-degree steps) generation using the saved avatar (filling its missing directions first, then queueing the outfit) or the user's photos, plus garment screenshots and full measurements as references; an existing render only generates its missing directions, forceNew regenerates from scratch.",
+      "Creates (or reuses) an outfit render for a slot selection (clothing plus bag/necklace/cap/eyewear accessories) plus the selected hairstyle, and starts asynchronous 12-direction (30-degree steps) generation using the saved avatar (filling its missing directions first, then queueing the outfit) or the user's photos, plus item screenshots and full measurements as references; an existing render only generates its missing directions, forceNew regenerates from scratch.",
     request: z.object({
       selection: selectionOut,
       forceNew: z.boolean().optional(),
@@ -2347,7 +2426,7 @@ export const Actions = {
 
   requestTryOn: defineAction({
     description:
-      "Starts asynchronous generation of a single front-view try-on image for one item (other slots filled with the default black outfit), using the user's photos and the garment screenshot as references; the result is saved on the item.",
+      "Starts asynchronous generation of a single front-view try-on image for one item (other slots filled with the default black outfit and no accessories), using the user's photos and the item screenshot as references; the result is saved on the item.",
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ job: jobOut }),
     async handler(ctx, args) {
@@ -2356,10 +2435,9 @@ export const Actions = {
       if (profile.appliedVariationId) throw new Error("変換の完了をお待ちください");
       const item = await loadItem(ctx, args.id);
       if (!item) throw new Error("アイテムが見つからなかったよ");
-      if (!item.garmentDesc.trim()) throw new Error("服の説明が空だよ。説明を入れてから生成してね");
+      if (!item.garmentDesc.trim()) throw new Error("アイテムの説明が空だよ。説明を入れてから生成してね");
       const equipped: Partial<Record<Slot, ItemRow | null>> =
-        item.category === "outer" || item.category === "tops" ||
-        item.category === "bottoms" || item.category === "shoes"
+        (slots as readonly string[]).includes(item.category)
           ? { [item.category]: item }
           : { tops: item };
       const job = await createGenerationJob(ctx, "tryon", profile, equipped, ["front"], {

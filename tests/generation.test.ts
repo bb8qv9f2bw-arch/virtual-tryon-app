@@ -11,7 +11,7 @@ const angles = ["front","deg30","deg60","right","deg120","deg150","back","deg210
 const open: Database[] = [];
 afterEach(() => { for (const db of open.splice(0)) db.close(); });
 const image = (label: string) => ({dataBase64: Buffer.from(label).toString("base64"),mimeType:"image/png"});
-const empty = {outerId:null, topsId:null, bottomsId:null, shoesId:null};
+const empty = {outerId:null, topsId:null, bottomsId:null, shoesId:null, bagId:null, necklaceId:null, capId:null, eyewearId:null};
 
 async function setup(legacy = false) {
   const sqlite = new Database(":memory:");
@@ -164,4 +164,49 @@ test("legacy migration, validated directions, fill then auto-start queued outfit
   await t.fill(fill.id,"A",1);
   expect((await t.state()).jobs.find(j=>j.id===r.job.id)!.status).toBe("pending");
   expect(t.messages.at(-1)).toContain("wave-type");
+});
+
+test("accessory slots: selection, prompt, integrity and deletion",async()=>{
+  const t=await setup();
+  const bag=t.db.insert(schema.items).values({category:"bag",sourceBlobKey:"bag",garmentDesc:"black leather crossbody bag with a wide strap",dimensionsText:"縦25cm / 横35cm / マチ12cm",fitNote:"medium bag resting at the hip"}).returning().get();
+  const cap=t.db.insert(schema.items).values({category:"cap",sourceBlobKey:"cap",garmentDesc:"navy six-panel baseball cap",dimensionsText:"頭囲58cm / つば7cm",fitNote:"fitted cap"}).returning().get();
+  const selection={...empty,bagId:bag.id,capId:cap.id};
+  await t.run("setSelection",selection);
+  expect((await t.state()).selection).toEqual(selection);
+  // A bag cannot go into the cap slot.
+  await expect(t.run("setSelection",{...empty,capId:bag.id})).rejects.toThrow();
+  const first=await t.run("requestRenderGeneration",{selection});
+  expect(first.render.bagId).toBe(bag.id);
+  expect(first.render.capId).toBe(cap.id);
+  expect(first.render.necklaceId).toBeNull();
+  const prompt=t.messages.at(-1)!;
+  expect(prompt).toContain("crossbody bag");
+  expect(prompt).toContain("縦25cm");
+  expect(prompt).toContain("baseball cap");
+  expect(prompt).toContain("no necklace or chain");
+  expect(prompt).toContain("no glasses or sunglasses");
+  expect(prompt).toContain("stays on that same side of the body");
+  await t.run("cancelGenerationJob",{jobId:first.job.id});
+  // Removing the cap is a different combination: a new render, not reuse.
+  const second=await t.run("requestRenderGeneration",{selection:{...selection,capId:null}});
+  expect(second.render.id).not.toBe(first.render.id);
+  expect(t.messages.at(-1)).toContain("no cap or hat");
+  await t.run("cancelGenerationJob",{jobId:second.job.id});
+  // Revising the bag's dimensions also invalidates the old combination.
+  await t.run("updateItem",{id:bag.id,dimensionsText:"縦30cm / 横40cm / マチ14cm"});
+  const third=await t.run("requestRenderGeneration",{selection});
+  expect(third.render.id).not.toBe(first.render.id);
+  expect(t.messages.at(-1)).toContain("縦30cm");
+  await t.run("cancelGenerationJob",{jobId:third.job.id});
+  // Single-item try-on of an accessory equips that slot only.
+  const tryon=await t.run("requestTryOn",{id:cap.id});
+  expect(t.messages.at(-1)).toContain("baseball cap");
+  expect(t.messages.at(-1)).toContain("no bag");
+  await t.run("cancelGenerationJob",{jobId:tryon.job.id});
+  // Deleting the bag clears the current slot; history keeps its identity.
+  await t.run("deleteItem",{id:bag.id});
+  const state=await t.state();
+  expect(state.selection.bagId).toBeNull();
+  expect(state.renders.some(r=>r.bagId===bag.id)).toBe(true);
+  expect(state.renders.find(r=>r.id===third.render.id)!.current).toBe(false);
 });

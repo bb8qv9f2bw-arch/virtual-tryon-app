@@ -83,7 +83,11 @@ export const items = sqliteTable("items", {
     .default("considering"),
   favorite: integer("favorite").notNull().default(0),
   category: text("category", {
-    enum: ["tops", "bottoms", "outer", "shoes", "onepiece", "accessory", "other"],
+    enum: [
+      "tops", "bottoms", "outer", "shoes",
+      "bag", "necklace", "cap", "eyewear",
+      "onepiece", "accessory", "other",
+    ],
   })
     .notNull()
     .default("other"),
@@ -118,6 +122,11 @@ export const outfitState = sqliteTable("outfit_state", {
   topsId: integer("tops_id"),
   bottomsId: integer("bottoms_id"),
   shoesId: integer("shoes_id"),
+  // Accessory slots; null = none (no default item, unlike clothing).
+  bagId: integer("bag_id"),
+  necklaceId: integer("necklace_id"),
+  capId: integer("cap_id"),
+  eyewearId: integer("eyewear_id"),
 });
 
 // One generated outfit: the equipped combination plus its 4 turntable views.
@@ -127,6 +136,10 @@ export const renders = sqliteTable("renders", {
   topsId: integer("tops_id"),
   bottomsId: integer("bottoms_id"),
   shoesId: integer("shoes_id"),
+  bagId: integer("bag_id"),
+  necklaceId: integer("necklace_id"),
+  capId: integer("cap_id"),
+  eyewearId: integer("eyewear_id"),
   frontBlobKey: text("front_blob_key"),
   rightBlobKey: text("right_blob_key"),
   backBlobKey: text("back_blob_key"),
