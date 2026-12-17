@@ -1,4 +1,4 @@
-import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { defineAction, z, type ActionsModule, type Ctx, type SpaceDb } from "@hatch/space-sdk";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
 
@@ -349,7 +349,7 @@ async function viewsToOut(ctx: Ctx, keys: ViewKeys) {
 
 async function profileToOut(ctx: Ctx, row: ProfileRow | undefined) {
   if (!row) return null;
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const photos = await db
     .select()
     .from(schema.profilePhotos)
@@ -513,13 +513,13 @@ async function renderToOut(ctx: Ctx, row: RenderRow, current = true) {
 }
 
 async function loadProfile(ctx: Ctx): Promise<ProfileRow | undefined> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const rows = await db.select().from(schema.profile).where(eq(schema.profile.id, 1));
   return rows[0];
 }
 
 async function loadItem(ctx: Ctx, id: number): Promise<ItemRow | undefined> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const rows = await db.select().from(schema.items).where(eq(schema.items.id, id));
   return rows[0];
 }
@@ -777,7 +777,7 @@ async function launchTask(
   equipped: Partial<Record<Slot, ItemRow | null>>,
   angles: Angle[],
 ): Promise<JobRow> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   // Outfit / try-on generation uses the locked saved avatar as the base
   // reference when one exists: the face and body are not regenerated, only
   // the clothing is swapped. Avatar generation itself (and outfit
@@ -888,32 +888,41 @@ async function launchTask(
   const [updated] = await db.update(schema.generationJobs)
     .set({ taskId: result.taskId, updatedAt: new Date() })
     .where(activeWhere(job.id, "pending")).returning();
-  return updated ?? readJob(db, job.id);
+  return updated ?? (await readJob(db, job.id));
 }
 
-function database(ctx: Ctx) { return ctx.db<typeof schema>(); }
-type Db = ReturnType<typeof database>;
+// Codex's integrity fixes publish/stop generation state inside a transaction.
+// The local runtime's drizzle instance supports async transactions, but the
+// portable SpaceDb type omits them (D1 cannot), so expose them here and keep
+// every query awaited (libsql queries return promises, unlike bun:sqlite).
+type Db = SpaceDb<typeof schema> & {
+  transaction<T>(
+    fn: (tx: Db) => Promise<T>,
+    config?: { behavior?: "deferred" | "immediate" | "exclusive" },
+  ): Promise<T>;
+};
+function database(ctx: Ctx): Db { return ctx.db<typeof schema>() as Db; }
 const jobs = schema.generationJobs;
 const openJobs = inArray(jobs.status, ["pending", "queued"]);
 const avatarJobs = inArray(jobs.kind, ["avatar", "saved-avatar", "variation"]);
 const activeWhere = (id: number, status: "queued" | "pending") =>
   and(eq(jobs.id, id), eq(jobs.status, status));
 
-function readJob(db: Db, id: number) {
-  const job = db.select().from(jobs).where(eq(jobs.id, id)).get();
+async function readJob(db: Db, id: number) {
+  const job = await db.select().from(jobs).where(eq(jobs.id, id)).get();
   if (!job) throw new Error("生成ジョブが見つかりません");
   return job;
 }
 
-function checkIdle(db: Db) {
-  if (db.select().from(jobs).where(and(openJobs, avatarJobs)).get()) {
+async function checkIdle(db: Db) {
+  if (await db.select().from(jobs).where(and(openJobs, avatarJobs)).get()) {
     throw new Error("アバターの生成が終了するまで待ってください");
   }
 }
 
-function requirePhotos(db: Db, profile: ProfileRow, kind: JobRow["kind"]) {
+async function requirePhotos(db: Db, profile: ProfileRow, kind: JobRow["kind"]) {
   if ((kind === "avatar" || !hasSavedAvatar(profile)) &&
-      !db.select().from(schema.profilePhotos).get()) {
+      !(await db.select().from(schema.profilePhotos).get())) {
     throw new Error("先に自分の写真を登録してください");
   }
   if (!profile.appearanceDesc?.trim()) throw new Error("見た目の特徴を入力してください");
@@ -933,7 +942,7 @@ async function findActiveJob(
   kind: JobRow["kind"],
   target: { renderId?: number; itemId?: number; variationId?: number },
 ): Promise<JobRow | undefined> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const active = await db
     .select()
     .from(schema.generationJobs)
@@ -957,8 +966,8 @@ async function insertGenerationJob(
   target: { renderId?: number; itemId?: number; variationId?: number },
   status: "pending" | "queued",
 ): Promise<JobRow & { reused?: boolean }> {
-  const db = ctx.db<typeof schema>();
-  requirePhotos(db, profile, kind);
+  const db = database(ctx);
+  await requirePhotos(db, profile, kind);
   const item = target.itemId ? await loadItem(ctx, target.itemId) : null;
   const [job] = await db
     .insert(schema.generationJobs)
@@ -1030,25 +1039,25 @@ async function createRenderJob(
   return spawnGeneration(ctx, job, profile, equipped, angles);
 }
 
-function failQueuedJobs(db: Db, reason: string) {
-  db.update(jobs).set({ status: "failed", error: reason, updatedAt: new Date() })
+async function failQueuedJobs(db: Db, reason: string) {
+  await db.update(jobs).set({ status: "failed", error: reason, updatedAt: new Date() })
     .where(eq(jobs.status, "queued")).run();
 }
 
 async function stopJob(ctx: Ctx, id: number, reason: string) {
   const db = database(ctx);
-  const result = db.transaction(tx => {
-    const job = readJob(tx, id);
+  const result = await db.transaction(async tx => {
+    const job = await readJob(tx, id);
     if (job.status !== "pending" && job.status !== "queued") return { job, keys: [] };
-    const stopped = tx.update(jobs)
+    const stopped = await tx.update(jobs)
       .set({ status: "failed", error: reason, draftJson: "{}", updatedAt: new Date() })
       .where(activeWhere(id, job.status)).returning().get();
-    if (!stopped) return { job: readJob(tx, id), keys: [] };
+    if (!stopped) return { job: await readJob(tx, id), keys: [] };
     if (job.kind === "variation" && job.variationId) {
-      tx.update(schema.profile).set({ appliedVariationId: null })
+      await tx.update(schema.profile).set({ appliedVariationId: null })
         .where(eq(schema.profile.appliedVariationId, job.variationId)).run();
     }
-    if (job.kind === "saved-avatar") failQueuedJobs(tx, "方向補完を中断しました。再試行してください");
+    if (job.kind === "saved-avatar") await failQueuedJobs(tx, "方向補完を中断しました。再試行してください");
     return { job: stopped, keys: Object.values(parseViews(job.draftJson)) };
   }, { behavior: "immediate" });
   await releaseImages(ctx, result.keys);
@@ -1058,7 +1067,7 @@ async function stopJob(ctx: Ctx, id: number, reason: string) {
 // When nothing is generating, start the oldest queued outfit job (its
 // angles are recomputed from what the render still misses).
 async function advanceQueue(ctx: Ctx): Promise<void> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const jobs = await db
     .select()
     .from(schema.generationJobs)
@@ -1072,7 +1081,7 @@ async function advanceQueue(ctx: Ctx): Promise<void> {
     .from(schema.renders)
     .where(eq(schema.renders.id, queued.renderId));
   const render = renderRows[0];
-  if (!profile || !render || !renderCurrent(render, profile, db.select().from(schema.items).all())) {
+  if (!profile || !render || !renderCurrent(render, profile, await db.select().from(schema.items).all())) {
     await db
       .update(schema.generationJobs)
       .set({ status: "failed", error: "生成に失敗したよ。もう一度試してね", updatedAt: new Date() })
@@ -1116,7 +1125,7 @@ async function advanceQueue(ctx: Ctx): Promise<void> {
 
 // Mark stale pending jobs failed when their agent task died without saving.
 async function reconcileJobs(ctx: Ctx): Promise<void> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const pending = await db
     .select()
     .from(schema.generationJobs)
@@ -1294,13 +1303,13 @@ async function releaseImages(ctx: Ctx, candidates: (string | null)[]) {
   const keys = new Set(candidates.filter((k): k is string => Boolean(k)));
   if (!keys.size) return;
   const db = database(ctx);
-  const profile = db.select().from(schema.profile).get();
+  const profile = await db.select().from(schema.profile).get();
   if (profile) {
     for (const key of [...Object.values(avatarViewKeys(profile)), ...Object.values(savedAvatarViewKeys(profile))]) {
       if (key) keys.delete(key);
     }
   }
-  for (const v of db.select().from(schema.avatarVariations).all()) {
+  for (const v of await db.select().from(schema.avatarVariations).all()) {
     for (const key of Object.values(variationViewKeys(v))) if (key) keys.delete(key);
   }
   await Promise.all([...keys].map(key => ctx.blobs.delete(key).catch(() => undefined)));
@@ -1310,7 +1319,7 @@ function cacheKey(profile: ProfileRow, settings: AvatarSettings) {
   return profile.baseId + ":" + settingsKey(settings);
 }
 
-function snapshotSavedAsVariation(db: Db, profile: ProfileRow) {
+async function snapshotSavedAsVariation(db: Db, profile: ProfileRow) {
   if (!hasSavedAvatar(profile)) return;
   const settings = savedSettings(profile);
   const keys = savedAvatarViewKeys(profile);
@@ -1319,7 +1328,7 @@ function snapshotSavedAsVariation(db: Db, profile: ProfileRow) {
     const key = keys[angle];
     if (key) views[angle] = key;
   }
-  db
+  await db
     .insert(schema.avatarVariations)
     .values({
       baseId: profile.baseId, settingsKey: cacheKey(profile, settings),
@@ -1342,12 +1351,12 @@ function nextSave(profile: ProfileRow) {
 }
 
 // Publish one complete revision in the same transaction as the last frame.
-function applyVariationToSaved(db: Db, profile: ProfileRow, variation: VariationRow) {
+async function applyVariationToSaved(db: Db, profile: ProfileRow, variation: VariationRow) {
   const keys = variationViewKeys(variation);
   if (profile.baseId !== variation.baseId || !hasSavedAvatar(profile) || missingAngles(keys).length) {
     throw new Error("現在の保存アバターの12方向をそろえてください");
   }
-  snapshotSavedAsVariation(db, profile);
+  await snapshotSavedAsVariation(db, profile);
   const update: Partial<ProfileRow> = {
     hairstyle: variation.hairstyle,
     hairstyleCustom: variation.hairstyleCustom,
@@ -1374,7 +1383,7 @@ function applyVariationToSaved(db: Db, profile: ProfileRow, variation: Variation
     Object.assign(update, avatarViewUpdate(next, angle, key));
     next = { ...next, ...update };
   }
-  db.update(schema.profile).set(update).where(eq(schema.profile.id, 1)).run();
+  await db.update(schema.profile).set(update).where(eq(schema.profile.id, 1)).run();
 }
 
 function sourceUrl(raw: string) {
@@ -1388,7 +1397,7 @@ function sourceUrl(raw: string) {
 // Only numbers that actually appear in the search snippets are kept; when the
 // product cannot be identified confidently, the item is marked not_found.
 async function searchDimensions(ctx: Ctx, item: ItemRow, query: string): Promise<ItemRow> {
-  const db = ctx.db<typeof schema>();
+  const db = database(ctx);
   const searchQuery = /寸法|サイズ表|着丈|身幅/.test(query) ? query : `${query} サイズ表 寸法`;
   let extracted: {
     found: boolean;
@@ -1466,10 +1475,10 @@ async function searchDimensions(ctx: Ctx, item: ItemRow, query: string): Promise
   return updated;
 }
 
-function clearSlots(db: Db, id: number) {
+async function clearSlots(db: Db, id: number) {
   for (const slot of slots) {
     const column = `${slot}Id` as const;
-    db.update(schema.outfitState).set({ [column]: null }).where(eq(schema.outfitState[column], id)).run();
+    await db.update(schema.outfitState).set({ [column]: null }).where(eq(schema.outfitState[column], id)).run();
   }
 }
 
@@ -1486,9 +1495,9 @@ async function equippedFromSelection(
   };
 }
 
-function recentJobs(db: Db) {
-  const active = db.select().from(jobs).where(openJobs).orderBy(desc(jobs.id)).all();
-  const finished = db.select().from(jobs).where(inArray(jobs.status, ["done", "failed"]))
+async function recentJobs(db: Db) {
+  const active = await db.select().from(jobs).where(openJobs).orderBy(desc(jobs.id)).all();
+  const finished = await db.select().from(jobs).where(inArray(jobs.status, ["done", "failed"]))
     .orderBy(desc(jobs.id)).limit(10).all();
   return [...active, ...finished].sort((a, b) => b.id - a.id);
 }
@@ -1499,7 +1508,7 @@ export const Actions = {
     request: z.object({}), response: z.object({ jobs: z.array(jobOut) }),
     async handler(ctx) {
       await reconcileJobs(ctx);
-      return { jobs: recentJobs(database(ctx)).map(jobToOut) };
+      return { jobs: (await recentJobs(database(ctx))).map(jobToOut) };
     },
   }),
   getState: defineAction({
@@ -1515,7 +1524,7 @@ export const Actions = {
       variations: z.array(variationOut),
     }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       await reconcileJobs(ctx);
       const [profileRow, itemRows, stateRows, renderRows, jobRows, variationRows] = await Promise.all([
         loadProfile(ctx),
@@ -1554,7 +1563,7 @@ export const Actions = {
     request: z.object({ images: z.array(imageArg).min(1).max(8) }),
     response: z.object({ profile: profileOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const existingPhotos = await db.select().from(schema.profilePhotos);
       if (existingPhotos.length + args.images.length > 8) {
         throw new Error(
@@ -1588,15 +1597,15 @@ export const Actions = {
         );
         const description = result.description.trim();
         if (!description) throw new Error("empty description");
-        db.transaction(tx => {
-          const photos = tx.select().from(schema.profilePhotos).all();
-          if (photos.length + keys.length > 8 || (tx.select().from(schema.profile).get()?.photoRevision ?? 0) !== (existing?.photoRevision ?? 0)) {
+        await db.transaction(async tx => {
+          const photos = await tx.select().from(schema.profilePhotos).all();
+          if (photos.length + keys.length > 8 || ((await tx.select().from(schema.profile).get())?.photoRevision ?? 0) !== (existing?.photoRevision ?? 0)) {
             throw new Error("profile changed");
           }
-          for (const key of keys) tx.insert(schema.profilePhotos).values({ blobKey: key }).run();
+          for (const key of keys) await tx.insert(schema.profilePhotos).values({ blobKey: key }).run();
           const patch = { photoBlobKey: photos[0]?.blobKey ?? keys[0] ?? null, appearanceDesc: description,
             photoRevision: (existing?.photoRevision ?? 0) + 1, updatedAt: new Date() };
-          tx.insert(schema.profile).values({id: 1, ...patch}).onConflictDoUpdate({target: schema.profile.id, set:patch}).run();
+          await tx.insert(schema.profile).values({id: 1, ...patch}).onConflictDoUpdate({target: schema.profile.id, set:patch}).run();
         }, { behavior: "immediate" });
       } catch {
         await Promise.all(keys.map(k => ctx.blobs.delete(k).catch(() => undefined)));
@@ -1614,17 +1623,17 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ profile: profileOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const rows = await db
         .select()
         .from(schema.profilePhotos)
         .where(eq(schema.profilePhotos.id, args.id));
       const photo = rows[0];
       if (photo) {
-        db.transaction(tx => {
-          tx.delete(schema.profilePhotos).where(eq(schema.profilePhotos.id, args.id)).run();
-          const first = tx.select().from(schema.profilePhotos).orderBy(asc(schema.profilePhotos.id)).get();
-          tx.update(schema.profile).set({ photoBlobKey: first?.blobKey ?? null,
+        await db.transaction(async tx => {
+          await tx.delete(schema.profilePhotos).where(eq(schema.profilePhotos.id, args.id)).run();
+          const first = await tx.select().from(schema.profilePhotos).orderBy(asc(schema.profilePhotos.id)).get();
+          await tx.update(schema.profile).set({ photoBlobKey: first?.blobKey ?? null,
             photoRevision: sql`${schema.profile.photoRevision} + 1`, updatedAt: new Date() })
             .where(eq(schema.profile.id, 1)).run();
         }, { behavior: "immediate" });
@@ -1653,7 +1662,7 @@ export const Actions = {
     }),
     response: z.object({ profile: profileOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const set: Partial<ProfileRow> = { updatedAt: new Date() };
       if (args.heightCm !== undefined) set.heightCm = args.heightCm;
       if (args.weightKg !== undefined) set.weightKg = args.weightKg;
@@ -1716,17 +1725,17 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ profile: profileOut }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
-      const previousSaved = db.transaction(tx => {
-        checkIdle(tx);
-        const profile = tx.select().from(schema.profile).get();
+      const db = database(ctx);
+      const previousSaved = await db.transaction(async tx => {
+        await checkIdle(tx);
+        const profile = await tx.select().from(schema.profile).get();
         if (!profile) throw new Error("先に自分の写真を登録してね");
         if (!profile.avatarBlobKey) {
           throw new Error("保存できるアバターがまだないよ。先にアバターを生成してね");
         }
         const parsed = settingsSchema.safeParse(JSON.parse(profile.avatarSettingsJson));
         const settings = parsed.success ? parsed.data : currentSettings(profile);
-        const fresh = tx
+        const fresh = await tx
           .update(schema.profile)
           .set({
             savedAvatarFrontBlobKey: profile.avatarBlobKey,
@@ -1748,7 +1757,7 @@ export const Actions = {
           })
           .where(eq(schema.profile.id, 1)).returning().get();
         if (!fresh) throw new Error("保存できませんでした");
-        snapshotSavedAsVariation(tx, fresh);
+        await snapshotSavedAsVariation(tx, fresh);
         return Object.values(savedAvatarViewKeys(profile));
       }, { behavior: "immediate" });
       await releaseImages(ctx, previousSaved);
@@ -1765,12 +1774,12 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ profile: profileOut }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
-      const savedKeys = db.transaction(tx => {
-      checkIdle(tx);
-      const profile = tx.select().from(schema.profile).get();
+      const db = database(ctx);
+      const savedKeys = await db.transaction(async tx => {
+      await checkIdle(tx);
+      const profile = await tx.select().from(schema.profile).get();
         if (!profile) throw new Error("プロフィールが見つからなかったよ");
-        tx
+        await tx
           .update(schema.profile)
           .set({
             savedAvatarFrontBlobKey: null,
@@ -1804,7 +1813,7 @@ export const Actions = {
       cached: z.boolean(),
     }),
     async handler(ctx) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const profile = await loadProfile(ctx);
       if (!profile || !hasSavedAvatar(profile)) {
         throw new Error("先にアバターを保存してね。保存した顔を土台に変換するよ");
@@ -1818,7 +1827,7 @@ export const Actions = {
         throw new Error("今の保存アバターと同じ髪型・体型だよ。設定を変えてから変換してね");
       }
       // Cache the current saved avatar first so switching back is instant.
-      snapshotSavedAsVariation(db, profile);
+      await snapshotSavedAsVariation(db, profile);
       let rows = await db
         .select()
         .from(schema.avatarVariations)
@@ -1838,8 +1847,8 @@ export const Actions = {
             viewsJson: "{}",
           })
           .onConflictDoNothing().returning();
-        variation = inserted ?? db.select().from(schema.avatarVariations)
-          .where(eq(schema.avatarVariations.settingsKey, key)).get();
+        variation = inserted ?? (await db.select().from(schema.avatarVariations)
+          .where(eq(schema.avatarVariations.settingsKey, key)).get());
         if (!variation) throw new Error("変換の準備に失敗したよ");
       }
       const existingKeys = variationViewKeys(variation);
@@ -1878,10 +1887,10 @@ export const Actions = {
     request: z.object({ variationId: z.number().int().positive() }),
     response: z.object({ profile: profileOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const old = db.transaction(tx => {
-        const profile = tx.select().from(schema.profile).get();
-        const v = tx.select().from(schema.avatarVariations)
+      const db = database(ctx);
+      const old = await db.transaction(async tx => {
+        const profile = await tx.select().from(schema.profile).get();
+        const v = await tx.select().from(schema.avatarVariations)
           .where(eq(schema.avatarVariations.id, args.variationId)).get();
         if (!v || !profile || !hasSavedAvatar(profile) || v.baseId !== profile.baseId) {
           throw new Error("この変換は現在のアバターには使用できません");
@@ -1889,13 +1898,13 @@ export const Actions = {
         const keys = variationViewKeys(v);
         if (!keys.front) throw new Error("正面を生成中です");
         if (missingAngles(keys).length) {
-          const running = tx.select().from(jobs).where(and(eq(jobs.status, "pending"), eq(jobs.variationId, v.id))).get();
+          const running = await tx.select().from(jobs).where(and(eq(jobs.status, "pending"), eq(jobs.variationId, v.id))).get();
           if (!running) throw new Error("未変換の方向を再開してから確定してください");
-          tx.update(schema.profile).set({ appliedVariationId: v.id }).where(eq(schema.profile.id, 1)).run();
+          await tx.update(schema.profile).set({ appliedVariationId: v.id }).where(eq(schema.profile.id, 1)).run();
           return [];
         }
-        checkIdle(tx);
-        applyVariationToSaved(tx, profile, v);
+        await checkIdle(tx);
+        await applyVariationToSaved(tx, profile, v);
         return Object.values(avatarViewKeys(profile));
       }, { behavior: "immediate" });
       await releaseImages(ctx, old);
@@ -1918,7 +1927,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = database(ctx);
       const { jobId, angle } = args;
-      const initial = readJob(db, jobId);
+      const initial = await readJob(db, jobId);
       if (initial.status !== "pending") return { job: jobToOut(initial) };
       const plan = planSchema.parse(JSON.parse(initial.planJson));
       if (!plan.angles.includes(angle)) throw new Error("生成対象外の方向です");
@@ -1929,8 +1938,8 @@ export const Actions = {
       const obsolete: (string | null)[] = [];
       let result: JobRow;
       try {
-        result = db.transaction(tx => {
-          const job = readJob(tx, jobId);
+        result = await db.transaction(async tx => {
+          const job = await readJob(tx, jobId);
           const saved = new Set(jobToOut(job).savedAngles);
           if (job.status !== "pending" || saved.has(angle)) {
             obsolete.push(key);
@@ -1938,12 +1947,12 @@ export const Actions = {
           }
           saved.add(angle);
           const done = plan.angles.every(a => saved.has(a));
-          const profile = tx.select().from(schema.profile).get();
+          const profile = await tx.select().from(schema.profile).get();
           if (!profile) throw new Error("プロフィールが見つかりません");
           const stale = new Error("生成対象が変わりました。再度生成してください");
           const now = new Date();
-          const updateProfile = (patch: Partial<ProfileRow>) =>
-            tx.update(schema.profile).set({ ...patch, updatedAt: now }).where(eq(schema.profile.id, 1)).run();
+          const updateProfile = async (patch: Partial<ProfileRow>) =>
+            await tx.update(schema.profile).set({ ...patch, updatedAt: now }).where(eq(schema.profile.id, 1)).run();
           let draftJson = job.draftJson;
           if (job.kind === "avatar") {
             const draft = parseViews(draftJson);
@@ -1957,7 +1966,7 @@ export const Actions = {
                 Object.assign(patch, avatarViewUpdate({ ...profile, ...patch }, a, image));
               }
               obsolete.push(...Object.values(avatarViewKeys(profile)));
-              updateProfile(patch);
+              await updateProfile(patch);
               draftJson = "{}";
             }
           } else if (job.kind === "saved-avatar" || job.kind === "variation") {
@@ -1969,36 +1978,36 @@ export const Actions = {
               const same = ALL_ANGLES.every(a => locked[a] === visible[a]);
               const patch = { ...savedAvatarViewUpdate(profile, angle, key),
                 ...(same ? avatarViewUpdate(profile, angle, key) : {}) };
-              updateProfile(patch);
-              if (done) snapshotSavedAsVariation(tx, { ...profile, ...patch });
+              await updateProfile(patch);
+              if (done) await snapshotSavedAsVariation(tx, { ...profile, ...patch });
             } else {
-              const v = tx.select().from(schema.avatarVariations)
+              const v = await tx.select().from(schema.avatarVariations)
                 .where(eq(schema.avatarVariations.id, job.variationId ?? -1)).get();
               if (!v || v.baseId !== profile.baseId) throw stale;
               const keys = variationViewKeys(v);
               if (keys[angle]) throw stale;
               keys[angle] = key;
-              const variation = tx.update(schema.avatarVariations).set({ viewsJson: JSON.stringify(keys) })
+              const variation = await tx.update(schema.avatarVariations).set({ viewsJson: JSON.stringify(keys) })
                 .where(eq(schema.avatarVariations.id, v.id)).returning().get();
               if (!variation) throw stale;
               if (done && profile.appliedVariationId === v.id) {
                 obsolete.push(...Object.values(avatarViewKeys(profile)));
-                applyVariationToSaved(tx, profile, variation);
+                await applyVariationToSaved(tx, profile, variation);
               }
             }
           } else if (job.kind === "render") {
-            const render = tx.select().from(schema.renders).where(eq(schema.renders.id, job.renderId ?? -1)).get();
-            if (!render || !renderCurrent(render, profile, tx.select().from(schema.items).all()) ||
+            const render = await tx.select().from(schema.renders).where(eq(schema.renders.id, job.renderId ?? -1)).get();
+            if (!render || !renderCurrent(render, profile, await tx.select().from(schema.items).all()) ||
                 renderViewKeys(render)[angle]) throw stale;
-            tx.update(schema.renders).set(renderViewUpdate(render, angle, key))
+            await tx.update(schema.renders).set(renderViewUpdate(render, angle, key))
               .where(eq(schema.renders.id, render.id)).run();
           } else {
-            const item = tx.select().from(schema.items).where(eq(schema.items.id, job.itemId ?? -1)).get();
+            const item = await tx.select().from(schema.items).where(eq(schema.items.id, job.itemId ?? -1)).get();
             if (!item || item.revision !== plan.itemRevision || (profile.savedAvatarAt?.getTime() ?? null) !== plan.savedAt) throw stale;
             obsolete.push(item.resultBlobKey);
-            tx.update(schema.items).set({ resultBlobKey: key }).where(eq(schema.items.id, item.id)).run();
+            await tx.update(schema.items).set({ resultBlobKey: key }).where(eq(schema.items.id, item.id)).run();
           }
-          const updated = tx.update(jobs).set({
+          const updated = await tx.update(jobs).set({
             savedAnglesJson: JSON.stringify([...saved]), draftJson,
             status: done ? "done" : "pending", updatedAt: now,
           }).where(activeWhere(jobId, "pending")).returning().get();
@@ -2100,7 +2109,7 @@ export const Actions = {
         await ctx.blobs.delete(key).catch(() => undefined);
         throw new Error("服の解析に失敗したよ。服が大きく写ったスクショでもう一度試してね");
       }
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const hasDimensions = analyzed.dimensionsText.trim().length > 0;
       const query = [analyzed.brand, analyzed.nameJa, analyzed.sizeLabel].map(v => v.trim());
       const safeQuery = query[0] && query[1] && query.every(part =>
@@ -2177,7 +2186,7 @@ export const Actions = {
     }),
     response: z.object({ item: itemOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const before = await loadItem(ctx, args.id);
       if (!before) throw new Error("アイテムが見つかりません");
       const set: Partial<ItemRow> = {};
@@ -2218,12 +2227,12 @@ export const Actions = {
         set.revision = before.revision + 1;
         set.resultBlobKey = null;
       }
-      const updated = db.transaction(tx => {
+      const updated = await db.transaction(async tx => {
         if (!Object.keys(set).length) return before;
-        const row = tx.update(schema.items).set(set)
+        const row = await tx.update(schema.items).set(set)
           .where(and(eq(schema.items.id, args.id), eq(schema.items.revision, before.revision))).returning().get();
         if (!row) throw new Error("商品が更新されました。読み込み直してください");
-        if (row.category !== before.category) clearSlots(tx, args.id);
+        if (row.category !== before.category) await clearSlots(tx, args.id);
         return row;
       }, { behavior: "immediate" });
       if (changed && before.resultBlobKey) await ctx.blobs.delete(before.resultBlobKey).catch(() => undefined);
@@ -2252,7 +2261,7 @@ export const Actions = {
           throw new Error("そのアイテムはこのスロットには着せられないよ");
         }
       }
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       await db
         .insert(schema.outfitState)
         .values({ id: 1, ...args })
@@ -2271,22 +2280,22 @@ export const Actions = {
     }),
     response: z.object({ render: renderOut, job: jobOut }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
+      const db = database(ctx);
       const profile = await loadProfile(ctx);
       if (!profile) throw new Error("先に自分の写真を登録してね");
-      requirePhotos(db, profile, "render");
+      await requirePhotos(db, profile, "render");
       if (profile.appliedVariationId) throw new Error("変換の完了をお待ちください");
-      const signature = inputKey(profile, selectedItems(args.selection, db.select().from(schema.items).all()));
+      const signature = inputKey(profile, selectedItems(args.selection, await db.select().from(schema.items).all()));
       await db
         .insert(schema.outfitState)
         .values({ id: 1, ...args.selection })
         .onConflictDoUpdate({ target: schema.outfitState.id, set: args.selection });
-      const render = db.transaction(tx => {
-        const existing = tx.select().from(schema.renders)
+      const render = await db.transaction(async tx => {
+        const existing = await tx.select().from(schema.renders)
           .where(eq(schema.renders.inputKey, signature)).orderBy(desc(schema.renders.id)).get();
-        if (existing && (!args.forceNew || tx.select().from(jobs)
-          .where(and(openJobs, eq(jobs.renderId, existing.id))).get())) return existing;
-        return tx.insert(schema.renders).values({
+        if (existing && (!args.forceNew || (await tx.select().from(jobs)
+          .where(and(openJobs, eq(jobs.renderId, existing.id))).get()))) return existing;
+        return await tx.insert(schema.renders).values({
           inputKey: signature, ...args.selection, hairstyle: effectiveHairstyle(profile),
           baseAvatarSavedAt: hasSavedAvatar(profile) ? profile.savedAvatarAt : null,
         }).returning().get();
@@ -2321,11 +2330,11 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const render = db.transaction(tx => {
-        tx.update(jobs).set({ status: "failed", error: "履歴を削除しました", updatedAt: new Date() })
+      const db = database(ctx);
+      const render = await db.transaction(async tx => {
+        await tx.update(jobs).set({ status: "failed", error: "履歴を削除しました", updatedAt: new Date() })
           .where(and(openJobs, eq(jobs.renderId, args.id))).run();
-        return tx.delete(schema.renders).where(eq(schema.renders.id, args.id)).returning().get();
+        return await tx.delete(schema.renders).where(eq(schema.renders.id, args.id)).returning().get();
       }, { behavior: "immediate" });
       if (!render) return { ok: true };
       for (const key of Object.values(renderViewKeys(render))) {
@@ -2366,13 +2375,13 @@ export const Actions = {
     request: z.object({ id: z.number().int().positive() }),
     response: z.object({ ok: z.boolean() }),
     async handler(ctx, args) {
-      const db = ctx.db<typeof schema>();
-      const item = db.transaction(tx => {
-        tx.update(jobs).set({ status: "failed", error: "服を削除しました", updatedAt: new Date() })
+      const db = database(ctx);
+      const item = await db.transaction(async tx => {
+        await tx.update(jobs).set({ status: "failed", error: "服を削除しました", updatedAt: new Date() })
           .where(and(openJobs, eq(jobs.itemId, args.id))).run();
-        clearSlots(tx, args.id);
+        await clearSlots(tx, args.id);
         // Keep historical IDs immutable. AUTOINCREMENT prevents reuse.
-        return tx.delete(schema.items).where(eq(schema.items.id, args.id)).returning().get();
+        return await tx.delete(schema.items).where(eq(schema.items.id, args.id)).returning().get();
       }, { behavior: "immediate" });
       if (!item) return { ok: true };
       await ctx.blobs.delete(item.sourceBlobKey).catch(() => undefined);
