@@ -39,10 +39,12 @@ import { SafeAreaTopScrim, fileToBase64, setFailureNoticeText } from "@hatch/spa
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
-// Liquid Glass UI (bilalgursen/liquid-glass, MIT) — dependency-free
-// components copied verbatim under components/liquid-glass/; only props
-// and className are customized here. GlassLens puts the travelling
-// glass lens on our own tab/radio markup.
+// Liquid Glass UI (bilalgursen/liquid-glass, MIT) — components copied
+// verbatim under components/liquid-glass/; only props and className are
+// customized here. GlassLens puts the travelling glass lens on our own
+// tab/radio markup. RangeSlider (skeleton adjustments) additionally
+// needs @ui-sdk/core + @ui-sdk/react (beta, user-approved).
+import { RangeSlider } from "./components/liquid-glass/controls/RangeSlider";
 import { GlassActionButton } from "./components/liquid-glass/glass-action-button";
 import { GlassCard } from "./components/liquid-glass/glass-card";
 import { GlassLens } from "./components/liquid-glass/glass-lens";
@@ -161,25 +163,50 @@ function missingAngles(views: Views): Angle[] {
 }
 
 // Downscale to a max-1280px JPEG so uploads stay small and any format the
-// browser can decode (HEIC included) becomes JPEG for the server.
+// browser can decode (HEIC included) becomes JPEG for the server. The
+// server only accepts JPEG/PNG, so a raw HEIC/WebP must never slip
+// through: createImageBitmap rejects some formats Safari's <img> decodes
+// fine (HEIC photos), so fall back to an <img> decode before giving up.
 async function prepareImage(file: File): Promise<{ dataBase64: string; mimeType: string }> {
-  try {
-    const bitmap = await createImageBitmap(file);
-    const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const toJpeg = async (source: CanvasImageSource, width: number, height: number) => {
+    const scale = Math.min(1, 1280 / Math.max(width, height));
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     const ctx2d = canvas.getContext("2d");
     if (!ctx2d) throw new Error("no 2d context");
-    ctx2d.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
+    ctx2d.drawImage(source, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", 0.87),
     );
     if (!blob) throw new Error("toBlob failed");
     return fileToBase64(blob);
+  };
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      return await toJpeg(bitmap, bitmap.width, bitmap.height);
+    } finally {
+      bitmap.close();
+    }
   } catch {
-    return fileToBase64(file);
+    // fall through to <img> decode
+  }
+  try {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return await toJpeg(img, img.naturalWidth, img.naturalHeight);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    if (file.type === "image/jpeg" || file.type === "image/png") {
+      return fileToBase64(file);
+    }
+    throw new Error("この画像は読み込めなかったよ。スクリーンショット（PNG）かJPEGの画像で試してね");
   }
 }
 
@@ -2282,6 +2309,21 @@ function Turntable({
   );
 }
 
+// The glass controls take an explicit theme; the app itself follows
+// prefers-color-scheme, so mirror that here.
+function useDarkMode(): boolean {
+  const [dark, setDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return dark;
+}
+
 // Skeleton type (ウェーブ/ストレート/ナチュラル) + frame adjustments.
 // Settings feed the avatar generation prompt; they take effect when the
 // avatar is regenerated and saved.
@@ -2294,6 +2336,19 @@ function SkeletonControls({
   disabled: boolean;
   onPatch: (patch: Parameters<typeof api.updateProfile>[0]) => void;
 }) {
+  const dark = useDarkMode();
+  // RangeSlider reports changes continuously and has no commit callback;
+  // a pointerup handler can still see the pre-drag value, so persistence
+  // is debounced from the change itself (latest value wins).
+  const commitTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const debounced =
+    (label: string, set: (v: number) => void, commit: (v: number) => void) =>
+    (v: number) => {
+      set(v);
+      const prev = commitTimers.current.get(label);
+      if (prev) clearTimeout(prev);
+      commitTimers.current.set(label, setTimeout(() => commit(v), 700));
+    };
   const [shoulder, setShoulder] = useState(profile.shoulderWidth);
   const [neck, setNeck] = useState(profile.neckLength);
   const [legs, setLegs] = useState(profile.legLength);
@@ -2304,22 +2359,18 @@ function SkeletonControls({
     value: number;
     set: (v: number) => void;
     commit: (v: number) => void;
-    field: object;
   }[] = [
     {
       label: "肩幅", low: "狭い", high: "広い", value: shoulder, set: setShoulder,
       commit: (v) => { if (v !== profile.shoulderWidth) onPatch({ shoulderWidth: v }); },
-      field: FIELDS.updateProfile.shoulderWidth,
     },
     {
       label: "首の長さ", low: "短い", high: "長い", value: neck, set: setNeck,
       commit: (v) => { if (v !== profile.neckLength) onPatch({ neckLength: v }); },
-      field: FIELDS.updateProfile.neckLength,
     },
     {
       label: "脚の長さ", low: "短い", high: "長い", value: legs, set: setLegs,
       commit: (v) => { if (v !== profile.legLength) onPatch({ legLength: v }); },
-      field: FIELDS.updateProfile.legLength,
     },
   ];
   return (
@@ -2365,33 +2416,30 @@ function SkeletonControls({
       <p className="mt-2 px-1 text-sm text-[var(--dim)]">
         {SKELETONS.find((sk) => sk.id === profile.skeletonType)?.desc}
       </p>
-      <div className="mt-4 space-y-4">
-        {sliders.map(({ label, low, high, value, set, commit, field }) => (
-          <div key={label}>
-            <div className="flex items-baseline justify-between">
-              <label htmlFor={`skeleton-${label}`} className="text-sm font-semibold">
-                {label}
-              </label>
-              <span className="text-sm tabular-nums text-[var(--dim)]">
+      <div className="mt-4 space-y-5">
+        {sliders.map(({ label, low, high, value, set, commit }) => (
+          <div
+            key={label}
+            inert={disabled || undefined}
+            className={disabled ? "opacity-50" : undefined}
+          >
+            <RangeSlider
+              label={label}
+              value={value}
+              onChange={debounced(label, set, commit)}
+              min={-3}
+              max={3}
+              step={1}
+              size="md"
+              theme={dark ? "dark" : "light"}
+              color={dark ? "#f5f5f7" : "#1d1d1f"}
+            />
+            <div className="mt-1 flex items-baseline justify-between px-1 text-xs text-[var(--dim)]">
+              <span>{low}</span>
+              <span className="tabular-nums">
                 {value === 0 ? "標準" : value > 0 ? `+${value}` : `${value}`}
               </span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="w-8 shrink-0 text-xs text-[var(--dim)]">{low}</span>
-              <input
-                id={`skeleton-${label}`}
-                {...field}
-                type="range"
-                value={value}
-                disabled={disabled}
-                aria-label={`${label}の調整`}
-                onChange={(e) => set(Number(e.target.value))}
-                onPointerUp={() => commit(value)}
-                onKeyUp={() => commit(value)}
-                onBlur={() => commit(value)}
-                className="flex-1 accent-[var(--text)] disabled:opacity-50"
-              />
-              <span className="w-8 shrink-0 text-right text-xs text-[var(--dim)]">{high}</span>
+              <span>{high}</span>
             </div>
           </div>
         ))}
@@ -2457,17 +2505,22 @@ function AddItemButton({
   onError: (message: string) => void;
   big?: boolean;
 }) {
-  const fileRef = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [localError, setLocalError] = useState("");
   const create = useMutation({
     mutationFn: async (file: File) =>
       api.createItem({ image: await prepareImage(file), categoryHint }),
     onSuccess: (data) => {
       setPreview(null);
+      setLocalError("");
       onCreated(data.item);
     },
     onError: (e) => {
       setPreview(null);
+      // Show the failure right here: the page-level banner sits at the
+      // top of the tab, far from the wardrobe button, so a failed add
+      // used to look like nothing happened at all.
+      setLocalError(errText(e));
       onError(errText(e));
     },
   });
@@ -2476,30 +2529,33 @@ function AddItemButton({
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    setLocalError("");
     setPreview(URL.createObjectURL(file));
     create.mutate(file);
   };
 
+  // A <label> wrapping a visually-hidden (not display:none) file input:
+  // programmatic .click() on a display:none input silently fails to open
+  // the picker in iOS WKWebView, which is how this app is viewed.
   return (
-    <>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*"
+    <span className={big ? "block w-full" : "inline-block shrink-0"}>
+      <label
         aria-label="服のスクリーンショットを選ぶ"
-        className="hidden"
-        onChange={onPick}
-      />
-      <button
-        type="button"
-        onClick={() => fileRef.current?.click()}
-        disabled={create.isPending}
+        aria-disabled={create.isPending || undefined}
         className={
           big
-            ? "relative block w-full overflow-hidden rounded-[var(--radius)] border border-dashed border-[var(--border)] disabled:opacity-80"
-            : "flex shrink-0 items-center gap-1.5 rounded-[var(--radius)] metal-dark px-4 py-2 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-50"
+            ? `relative block w-full cursor-pointer overflow-hidden rounded-[var(--radius)] border border-dashed border-[var(--border)] ${create.isPending ? "pointer-events-none opacity-80" : ""}`
+            : `flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius)] metal-dark px-4 py-2 text-sm font-semibold text-[var(--on-accent)] ${create.isPending ? "pointer-events-none opacity-50" : ""}`
         }
       >
+        <input
+          type="file"
+          accept="image/*"
+          aria-label="服のスクリーンショットを選ぶ"
+          disabled={create.isPending}
+          className="sr-only"
+          onChange={onPick}
+        />
         {big ? (
           preview ? (
             <>
@@ -2523,8 +2579,13 @@ function AddItemButton({
         ) : (
           <><Plus size={16} aria-hidden />{label}</>
         )}
-      </button>
-    </>
+      </label>
+      {localError && (
+        <span role="alert" className="mt-2 block max-w-56 text-sm font-semibold text-[var(--danger)]">
+          {localError}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -2648,7 +2709,6 @@ function ProfileForm({
   const [previews, setPreviews] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const fileRef = useRef<HTMLInputElement>(null);
   const photos = profile?.photos ?? [];
 
   const uploadPhotos = useMutation({
@@ -2729,15 +2789,6 @@ function ProfileForm({
 
   return (
     <div>
-      <input
-        ref={fileRef}
-        type="file"
-        accept="image/*"
-        multiple
-        aria-label="自分の写真を選ぶ（複数選択可）"
-        className="hidden"
-        onChange={onPickPhotos}
-      />
       <div className="flex items-baseline justify-between">
         <p className="font-semibold">自分の写真（{photos.length}/8枚）</p>
         <p className="text-xs text-[var(--dim)]">多いほど顔が似るよ</p>
@@ -2773,16 +2824,23 @@ function ProfileForm({
           </div>
         ))}
         {photos.length + previews.length < 8 && (
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
-            disabled={uploadPhotos.isPending}
+          <label
             aria-label="写真を追加する（複数選択可）"
-            className="flex aspect-square w-full flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-[var(--dim)] disabled:opacity-50"
+            aria-disabled={uploadPhotos.isPending || undefined}
+            className={`flex aspect-square w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-[var(--dim)] ${uploadPhotos.isPending ? "pointer-events-none opacity-50" : ""}`}
           >
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              aria-label="自分の写真を選ぶ（複数選択可）"
+              disabled={uploadPhotos.isPending}
+              className="sr-only"
+              onChange={onPickPhotos}
+            />
             <Camera size={22} aria-hidden />
             <span className="text-[11px] font-semibold">追加</span>
-          </button>
+          </label>
         )}
       </div>
       {uploadPhotos.isPending && (

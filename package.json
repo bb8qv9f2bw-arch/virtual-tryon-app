@@ -2,6 +2,8 @@
   "dependencies": {
     "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
+    "@ui-sdk/core": "file:/home/hatch/workspace/space-deps/batiyarushi-zhao-apuri/84a17698561d0fe9f35bc8fa337f305de2cf5b3fc43f50f70eca173745c48e74714d73604c9be80222fe30e97bc68a8c3ea30640078ac76b2135e441d3187bca.tgz",
+    "@ui-sdk/react": "file:/home/hatch/workspace/space-deps/batiyarushi-zhao-apuri/bfa809fd5bcc251534663280e8d279b6a202ade99b678582f15318f98cdcf926e758066f3375aa2acf2fd50f7f52a9d675368613819f766f0e7203dd7c94be73.tgz",
     "drizzle-orm": "0.45.2",
     "lucide-react": "file:/home/hatch/workspace/space-deps/batiyarushi-zhao-apuri/dbcbef5279ca43f741c22090b70270ed06ae62713bc9dd82ca9e2d4d3269be0957e043296df95c74182b813a17da3ef507762fba02bf347dc119493e13fa7f17.tgz",
     "react": "19.2.5",
