@@ -1,0 +1,300 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+/*
+ * Visual language: Apple DESIGN.md (photography first, chrome recedes,
+ * SF-style type, one Action Blue for links/focus) with a titanium /
+ * brushed-metal material accent — silver to graphite, achromatic only.
+ * Metal is a material, not a color wash: fine brushed lines, a soft
+ * vertical sheen, and a 1px bright edge. Motion follows Magic UI's
+ * language (border beam, number ticker, shine) used sparingly.
+ */
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 17px;
+  --text-base--line-height: 25px;
+  --text-lg: 19px;
+  --text-lg--line-height: 27px;
+  --text-xl: 21px;
+  --text-xl--line-height: 25px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 32px;
+  --font-sans: system-ui, -apple-system, "SF Pro Text", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  --font-display: system-ui, -apple-system, "SF Pro Display", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f5f5f7; /* canvas-parchment */
+  --surface: #ffffff;
+  --surface-alt: #ececee;
+  --stage: #ededf0; /* fixed studio backdrop, matches generated frames */
+  --text: #1d1d1f; /* ink */
+  --dim: #6e6e73;
+  --border: #d9d9de;
+  --accent: #1d1d1f;
+  --on-accent: #ffffff;
+  --link: #0066cc;
+  --danger: #b3261e;
+  --radius: 12px;
+  /* Titanium / brushed metal */
+  --metal-hi: #fbfbfd;
+  --metal-mid: #d8d8de;
+  --metal-lo: #b9b9c2;
+  --metal-edge: rgba(255, 255, 255, 0.9);
+  --metal-line: rgba(60, 60, 67, 0.28);
+  --graphite-hi: #4a4a4f;
+  --graphite-mid: #2c2c2f;
+  --graphite-lo: #171719;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000;
+    --surface: #161617;
+    --surface-alt: #232325;
+    --stage: #ededf0; /* studio tile stays light, like an Apple product tile */
+    --text: #f5f5f7;
+    --dim: #a1a1a6;
+    --border: #333336;
+    --accent: #f5f5f7;
+    --on-accent: #1d1d1f;
+    --link: #2997ff;
+    --danger: #ff6961;
+    --metal-hi: #55555c;
+    --metal-mid: #3a3a40;
+    --metal-lo: #26262b;
+    --metal-edge: rgba(255, 255, 255, 0.35);
+    --metal-line: rgba(0, 0, 0, 0.45);
+    --graphite-hi: #e8e8ed;
+    --graphite-mid: #c9c9d1;
+    --graphite-lo: #a7a7b2;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: var(--font-sans);
+    letter-spacing: -0.01em;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--text);
+    color: var(--bg);
+  }
+  :focus-visible {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+  }
+  button {
+    transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+  }
+  button:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+}
+
+/* ---- Metallic material ---- */
+/* Light titanium surface: brushed lines + vertical sheen + bright edge. */
+.metal {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.05) 0 1px,
+      transparent 1px 3px
+    ),
+    linear-gradient(180deg, var(--metal-hi) 0%, var(--metal-mid) 52%, var(--metal-lo) 100%);
+  box-shadow:
+    inset 0 1px 0 var(--metal-edge),
+    inset 0 -1px 0 var(--metal-line),
+    0 1px 2px rgba(0, 0, 0, 0.08);
+}
+/* Dark graphite metal for primary actions (silver in dark mode).
+   White text on graphite / ink text on silver keeps contrast > 7:1. */
+.metal-dark {
+  position: relative;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.045) 0 1px,
+      transparent 1px 3px
+    ),
+    linear-gradient(180deg, var(--graphite-hi) 0%, var(--graphite-mid) 52%, var(--graphite-lo) 100%);
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 6px 16px -8px rgba(0, 0, 0, 0.55);
+}
+@media (prefers-color-scheme: dark) {
+  .metal-dark {
+    color: #1d1d1f;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+      0 6px 16px -8px rgba(0, 0, 0, 0.8);
+  }
+}
+/* Magic UI shine sweep on press/hover of metal primaries. */
+.metal-dark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 42%,
+    rgba(255, 255, 255, 0.32) 50%,
+    transparent 58%
+  );
+  transform: translateX(-120%);
+  pointer-events: none;
+}
+.metal-dark:active:not(:disabled)::after {
+  transform: translateX(120%);
+  transition: transform 0.55s ease;
+}
+@media (hover: hover) {
+  .metal-dark:hover:not(:disabled)::after {
+    transform: translateX(120%);
+    transition: transform 0.7s ease;
+  }
+}
+/* Machined bezel around the avatar stage. */
+.metal-bezel {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.06) 0 1px,
+      transparent 1px 3px
+    ),
+    linear-gradient(160deg, var(--metal-hi), var(--metal-mid) 45%, var(--metal-lo) 80%, var(--metal-mid));
+  box-shadow:
+    inset 0 1px 0 var(--metal-edge),
+    inset 0 -1px 0 var(--metal-line),
+    0 24px 48px -24px rgba(0, 0, 0, 0.45);
+}
+.metal-text {
+  background: linear-gradient(180deg, #6e6e73 0%, #1d1d1f 55%, #86868b 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  .metal-text {
+    background: linear-gradient(180deg, #f5f5f7 0%, #a1a1a6 55%, #e8e8ed 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+}
+
+/* ---- Motion (Magic UI language, restrained) ---- */
+@keyframes sheet-up {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.sheet-up {
+  animation: sheet-up 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes tab-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.tab-in {
+  animation: tab-in 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.rise-in {
+  animation: rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.pulse-soft {
+  animation: pulse-soft 1.4s ease-in-out infinite;
+}
+
+/* Border Beam: a soft light travelling the stage frame while generating. */
+@property --beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes beam-spin {
+  to { --beam-angle: 360deg; }
+}
+.border-beam {
+  position: relative;
+}
+.border-beam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--beam-angle),
+    transparent 0deg,
+    rgba(255, 255, 255, 0.95) 40deg,
+    rgba(160, 160, 170, 0.55) 80deg,
+    transparent 130deg
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: beam-spin 2.6s linear infinite;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* Generation progress: brushed-metal fill with a moving sheen. */
+@keyframes sheen-move {
+  from { background-position: 200% 0; }
+  to { background-position: -100% 0; }
+}
+.progress-metal {
+  background:
+    linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.45) 50%, transparent 70%),
+    linear-gradient(180deg, var(--graphite-hi), var(--graphite-mid));
+  background-size: 200% 100%, 100% 100%;
+  animation: sheen-move 1.6s linear infinite;
+  transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-up, .tab-in, .rise-in, .pulse-soft,
+  .border-beam::before, .progress-metal {
+    animation: none;
+  }
+  button {
+    transition: none;
+  }
+  button:active:not(:disabled) {
+    transform: none;
+  }
+  .metal-dark::after {
+    display: none;
+  }
+}
