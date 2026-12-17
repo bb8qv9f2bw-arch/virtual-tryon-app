@@ -242,6 +242,16 @@ export function App() {
     : hasSavedAvatar && profile
       ? profile.savedAvatarViews
       : (profile?.avatarViews ?? EMPTY_VIEWS);
+  // Ghost word behind the stage subject: the most prominent equipped
+  // piece's brand (or name), falling back to TRY ON.
+  const ghostWord = (() => {
+    for (const slot of ["outer", "tops", "bottoms", "shoes"] as Slot[]) {
+      const item = equipped(slot);
+      const word = item?.brand.trim() || item?.name.trim();
+      if (word) return word;
+    }
+    return "TRY ON";
+  })();
   const avatarViews: Views = profile?.avatarViews ?? EMPTY_VIEWS;
   const avatarMissing = missingAngles(avatarViews);
   const currentIsSaved =
@@ -519,6 +529,7 @@ export function App() {
                 views={avatarViews}
                 angle={angle}
                 onAngle={setAngle}
+                ghostWord="AVATAR"
                 badge={
                   busy
                     ? progress
@@ -846,6 +857,7 @@ export function App() {
                 views={stageViews}
                 angle={angle}
                 onAngle={setAngle}
+                ghostWord={ghostWord}
                 badge={
                   busy
                     ? progress
@@ -1367,7 +1379,7 @@ function GenerationProgress({
 }) {
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
   return (
-    <div className="mt-3" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="生成の進捗">
+    <div className="glass-rise mt-3" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="生成の進捗">
       <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-alt)] shadow-[inset_0_1px_2px_rgba(0,0,0,0.18)]">
         <div
           className={active ? "progress-metal h-full rounded-full" : "metal-dark h-full rounded-full"}
@@ -1564,11 +1576,15 @@ function useNormalizedViews(views: Views): Views {
 // Turntable stage: one-finger drag rotates through the 12 generated views
 // (30-degree steps, crossfading between neighboring frames; older
 // 4-direction renders crossfade across their wider gaps), pinch (or wheel)
-// zooms, drag pans while zoomed, double-tap resets.
+// zooms, drag pans while zoomed, double-tap resets. MotionSites staging:
+// ghost word behind the subject (multiply blend, parallax with rotation),
+// cinematic blur entrance on appearance / outfit switch / generation
+// completion, liquid-glass floating chips, film grain over the stage.
 function Turntable({
   views: rawViews,
   angle,
   onAngle,
+  ghostWord,
   badge,
   heightLabel,
   emptyText,
@@ -1578,6 +1594,7 @@ function Turntable({
   views: Views;
   angle: number;
   onAngle: (deg: number) => void;
+  ghostWord?: string;
   badge: string | null;
   heightLabel: string | null;
   emptyText?: string;
@@ -1607,6 +1624,17 @@ function Turntable({
   angleRef.current = angle;
   const momentumRef = useRef(0);
   const lastTapRef = useRef(0);
+  // Cinematic entrance bookkeeping: enterKey replays the blur entrance,
+  // exitSrc is the previous outfit dissolving out underneath it.
+  const [enterKey, setEnterKey] = useState(0);
+  const [exitSrc, setExitSrc] = useState<string | null>(null);
+  const angleAnimRef = useRef(0);
+  const identityRef = useRef<string | null>(null);
+  const lastSrcRef = useRef<string | null>(null);
+  const wasGeneratingRef = useRef(false);
+  const exitTimerRef = useRef(0);
+  const reducedMotion = () =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const normalized = ((angle % 360) + 360) % 360;
   const available = ANGLES.filter(({ angle: a }) => views[a]);
@@ -1649,6 +1677,83 @@ function Turntable({
       return diff < bestDiff ? entry : best;
     }, ANGLES[0] ?? { angle: "front" as Angle, label: "正面", deg: 0 });
   const squeeze = 1 - 0.05 * Math.sin(frac * Math.PI);
+  const primarySrc = frameA ? (views[frameA.angle] ?? null) : null;
+  // Identity of what's on stage (raw front frame; normalization swaps in a
+  // data URL for the same frame and must not replay the entrance).
+  const identity =
+    rawViews.front ?? ANGLES.map(({ angle: a }) => rawViews[a]).find(Boolean) ?? null;
+
+  // Appearance / outfit switch: new layer enters cinematically while the
+  // previous outfit dissolves out underneath.
+  useEffect(() => {
+    if (!identity || identity === identityRef.current) return;
+    const prevIdentity = identityRef.current;
+    identityRef.current = identity;
+    if (prevIdentity && lastSrcRef.current && !reducedMotion()) {
+      setExitSrc(lastSrcRef.current);
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = window.setTimeout(() => setExitSrc(null), 700);
+    }
+    setEnterKey((k) => k + 1);
+  }, [identity]);
+
+  // Track the displayed frame for the exit snapshot. Declared after the
+  // identity effect so it still holds the previous outfit's frame when an
+  // outfit switch lands.
+  useEffect(() => {
+    if (primarySrc) lastSrcRef.current = primarySrc;
+  }, [primarySrc]);
+
+  // Generation finishing replays the cinematic entrance on the result.
+  useEffect(() => {
+    if (wasGeneratingRef.current && !generating && available.length > 0) {
+      setEnterKey((k) => k + 1);
+    }
+    wasGeneratingRef.current = Boolean(generating);
+  }, [generating, available.length]);
+
+  // Animated rotation for buttons / cardinal jumps / snap: ease-out-quint
+  // along the shortest arc, so the frame crossfade reads as one shared
+  // 650ms transition instead of a jump.
+  const animateAngleTo = (target: number, duration = 650) => {
+    cancelAnimationFrame(angleAnimRef.current);
+    const start = angleRef.current;
+    const delta = ((target - start + 540) % 360) - 180;
+    if (reducedMotion() || duration <= 0 || delta === 0) {
+      onAngle(start + delta);
+      return;
+    }
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / duration);
+      const eased = 1 - (1 - p) ** 4;
+      onAngle(start + delta * eased);
+      if (p < 1) angleAnimRef.current = requestAnimationFrame(step);
+    };
+    angleAnimRef.current = requestAnimationFrame(step);
+  };
+
+  // Settle onto the nearest generated frame after a drag or flick.
+  const snapToFrame = () => {
+    if (available.length === 0) return;
+    const current = ((angleRef.current % 360) + 360) % 360;
+    const nearestFrame = available.reduce((best, entry) => {
+      const diff = Math.abs(((current - entry.deg + 540) % 360) - 180);
+      const bestDiff = Math.abs(((current - best.deg + 540) % 360) - 180);
+      return diff < bestDiff ? entry : best;
+    }, available[0] ?? { angle: "front" as Angle, label: "正面", deg: 0 });
+    animateAngleTo(nearestFrame.deg, 420);
+  };
+
+  // Ghost word sizing: fit the stage width (container query units), heavy
+  // latin caps run ~0.64em per character, Japanese glyphs a full 1em.
+  const ghost = (ghostWord ?? "TRY ON").trim().slice(0, 14) || "TRY ON";
+  const ghostIsLatin = /^[\x00-\x7F]+$/.test(ghost);
+  const ghostFontCqw = Math.min(
+    30,
+    (ghostIsLatin ? 150 : 96) / Math.max(ghost.length, 4),
+  );
+  const ghostShift = Math.sin((normalized * Math.PI) / 180) * -16;
 
   const clampPan = (x: number, y: number, scale: number) => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -1696,6 +1801,7 @@ function Turntable({
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     cancelAnimationFrame(momentumRef.current);
+    cancelAnimationFrame(angleAnimRef.current);
     e.currentTarget.setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const points = [...pointersRef.current.values()];
@@ -1766,7 +1872,13 @@ function Turntable({
     if (gesture.mode === "rotate") {
       const now = performance.now();
       const dt = Math.max(1, now - gesture.lastT);
-      gesture.velocity = ((e.clientX - gesture.lastX) * 0.6) / dt;
+      // Smoothed, capped release velocity so flicks feel weighted rather
+      // than jittery (instant samples spike on the last pointer event).
+      const instant = ((e.clientX - gesture.lastX) * 0.6) / dt;
+      gesture.velocity = Math.max(
+        -1,
+        Math.min(1, gesture.velocity * 0.65 + instant * 0.35),
+      );
       gesture.lastX = e.clientX;
       gesture.lastT = now;
       onAngle(gesture.startAngle + dx * 0.6);
@@ -1779,23 +1891,36 @@ function Turntable({
     const wasTap = gestureRef.current && !gestureRef.current.moved && pointersRef.current.size === 1;
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size === 0) {
+      const gesture = gestureRef.current;
+      const wasRotateDrag = gesture?.mode === "rotate" && gesture.moved;
+      // A finger held still before release should not flick: velocity
+      // samples older than 90ms are stale.
       const releaseVelocity =
-        gestureRef.current?.mode === "rotate" && gestureRef.current.moved
-          ? gestureRef.current.velocity
+        wasRotateDrag && gesture && performance.now() - gesture.lastT <= 90
+          ? gesture.velocity
           : 0;
       gestureRef.current = null;
-      if (
-        Math.abs(releaseVelocity) > 0.08 &&
-        !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ) {
+      if (Math.abs(releaseVelocity) > 0.08 && !reducedMotion()) {
+        // Time-based inertia decay (frame-rate independent), then settle
+        // onto the nearest generated frame.
         let velocity = releaseVelocity;
-        const spin = () => {
-          velocity *= 0.94;
-          if (Math.abs(velocity) < 0.01) return;
-          onAngle(angleRef.current + velocity * 16);
+        let lastT = performance.now();
+        const spin = (now: number) => {
+          // Decay by real elapsed time so inertia always ends promptly,
+          // even when frames are sparse; cap the per-frame travel.
+          const dt = Math.max(1, now - lastT);
+          lastT = now;
+          velocity *= 0.94 ** (dt / 16.7);
+          if (Math.abs(velocity) < 0.02) {
+            snapToFrame();
+            return;
+          }
+          onAngle(angleRef.current + velocity * Math.min(dt, 50));
           momentumRef.current = requestAnimationFrame(spin);
         };
         momentumRef.current = requestAnimationFrame(spin);
+      } else if (wasRotateDrag) {
+        snapToFrame();
       }
       if (wasTap) {
         const now = Date.now();
@@ -1846,6 +1971,15 @@ function Turntable({
     return () => el.removeEventListener("wheel", handler);
   }, []);
 
+  useEffect(
+    () => () => {
+      cancelAnimationFrame(angleAnimRef.current);
+      cancelAnimationFrame(momentumRef.current);
+      window.clearTimeout(exitTimerRef.current);
+    },
+    [],
+  );
+
   return (
     <div>
       <div
@@ -1855,14 +1989,14 @@ function Turntable({
         ref={stageRef}
         role="img"
         aria-label={`アバター全身（${nearest.label}付近 ${Math.round(normalized)}度、ドラッグで回転、ピンチでズーム）`}
-        className="relative aspect-[3/4] w-full cursor-grab touch-none select-none overflow-hidden bg-[var(--stage)] active:cursor-grabbing sm:rounded-[17px]"
+        className="relative aspect-[3/4] w-full cursor-grab touch-none select-none overflow-hidden bg-[var(--stage)] [container-type:inline-size] active:cursor-grabbing sm:rounded-[17px]"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPointer}
         onPointerCancel={endPointer}
       >
         {available.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#1d1d1f]">
+          <div className="relative z-[4] flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[#1d1d1f]">
             <ScanFace size={36} className="text-[#86868b]" aria-hidden />
             <p className="font-semibold">アバター画像がまだないよ</p>
             <p className="text-sm text-[#6e6e73]">{emptyText ?? "下のボタンで全身アバターを生成してね"}</p>
@@ -1875,48 +2009,73 @@ function Turntable({
               transformOrigin: "center",
             }}
           >
-            {frameA && frameB && views[frameA.angle] && views[frameB.angle] ? (
-              <>
+            <div key={enterKey} className="stage-enter absolute inset-0">
+              {frameA && frameB && views[frameA.angle] && views[frameB.angle] ? (
+                <>
+                  <img
+                    src={views[frameA.angle] ?? undefined}
+                    alt=""
+                    draggable={false}
+                    className="absolute inset-0 h-full w-full object-cover"
+                    style={{ opacity: 1 - frac, transform: `scaleX(${squeeze})` }}
+                  />
+                  <img
+                    src={views[frameB.angle] ?? undefined}
+                    alt=""
+                    draggable={false}
+                    className="absolute inset-0 h-full w-full object-cover"
+                    style={{ opacity: frac, transform: `scaleX(${squeeze})` }}
+                  />
+                </>
+              ) : (
                 <img
-                  src={views[frameA.angle] ?? undefined}
+                  src={views[available[0]?.angle ?? "front"] ?? undefined}
                   alt=""
                   draggable={false}
                   className="absolute inset-0 h-full w-full object-cover"
-                  style={{ opacity: 1 - frac, transform: `scaleX(${squeeze})` }}
                 />
-                <img
-                  src={views[frameB.angle] ?? undefined}
-                  alt=""
-                  draggable={false}
-                  className="absolute inset-0 h-full w-full object-cover"
-                  style={{ opacity: frac, transform: `scaleX(${squeeze})` }}
-                />
-              </>
-            ) : (
+              )}
+            </div>
+            {exitSrc && (
               <img
-                src={views[available[0]?.angle ?? "front"] ?? undefined}
+                src={exitSrc}
                 alt=""
                 draggable={false}
-                className="absolute inset-0 h-full w-full object-cover"
+                aria-hidden
+                className="stage-exit absolute inset-0 h-full w-full object-cover"
               />
             )}
           </div>
         )}
+        <div
+          aria-hidden
+          className="ghost-word"
+          style={{
+            fontSize: `${ghostFontCqw}cqw`,
+            transform: `translate(calc(-50% + ${ghostShift}px), -50%)`,
+            opacity: Math.max(0, 1 - (zoom - 1) * 1.6),
+          }}
+        >
+          <span key={ghost} className="ghost-in block">
+            {ghost}
+          </span>
+        </div>
+        <div aria-hidden className="stage-grain" />
         {available.length > 0 && (
           <p
             aria-hidden
-            className="absolute right-3 top-3 rounded-[8px] bg-black/60 px-2.5 py-1 text-xs font-semibold tabular-nums text-white"
+            className="liquid-glass pointer-events-none absolute right-3 top-3 z-10 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums text-white"
           >
             {Math.round(normalized)}°・{nearest.label}
           </p>
         )}
         {badge && (
-          <p className="absolute left-3 top-3 w-max max-w-[calc(100%-8rem)] rounded-[8px] bg-black/60 px-3 py-1.5 text-left text-xs font-semibold text-white">
+          <p className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 w-max max-w-[calc(100%-8rem)] rounded-[12px] px-3 py-1.5 text-left text-xs font-semibold text-white">
             {badge}
           </p>
         )}
         {heightLabel && (
-          <p className="absolute bottom-3 left-3 rounded-[8px] bg-black/60 px-2.5 py-1 text-sm font-semibold tabular-nums text-white">
+          <p className="liquid-glass pointer-events-none absolute bottom-3 left-3 z-10 rounded-full px-2.5 py-1 text-sm font-semibold tabular-nums text-white">
             {heightLabel}
           </p>
         )}
@@ -1925,19 +2084,19 @@ function Turntable({
             type="button"
             onClick={resetZoom}
             aria-label="ズームをリセット"
-            className="absolute bottom-3 right-3 flex items-center gap-1 rounded-[8px] bg-black/60 px-2.5 py-1 text-xs font-semibold tabular-nums text-white"
+            className="liquid-glass absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums text-white"
           >
             <ZoomIn size={13} aria-hidden />
             {Math.round(zoom * 100)}%・タップで戻す
           </button>
         ) : (
-          <p className="absolute bottom-3 right-3 flex items-center gap-1 rounded-[8px] bg-black/60 px-2.5 py-1 text-xs font-semibold text-white">
+          <p className="liquid-glass pointer-events-none absolute bottom-3 right-3 z-10 flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold text-white">
             <MoveHorizontal size={13} aria-hidden />
             ドラッグ回転・ピンチでズーム
           </p>
         )}
         {progress && progress.total > 1 && (
-          <div className="absolute inset-x-3 bottom-12 rounded-[12px] bg-black/55 px-3.5 py-2 backdrop-blur-sm">
+          <div className="liquid-glass glass-rise pointer-events-none absolute inset-x-3 bottom-12 z-10 rounded-[16px] px-3.5 py-2.5">
             <div className="flex items-baseline justify-between text-xs font-semibold text-white">
               <span>生成中 {progress.done}/{progress.total}方向</span>
               <NumberTicker
@@ -1960,7 +2119,9 @@ function Turntable({
         <button
           type="button"
           aria-label="左に30度回転"
-          onClick={() => onAngle(angle - 30)}
+          onClick={() =>
+            animateAngleTo(Math.round((angleRef.current - 30) / 30) * 30)
+          }
           className="metal flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#3a3a3c] dark:text-[#f5f5f7]"
         >
           <RotateCcw size={17} aria-hidden />
@@ -1975,7 +2136,7 @@ function Turntable({
                 type="button"
                 aria-pressed={active}
                 disabled={!views[a]}
-                onClick={() => onAngle(deg)}
+                onClick={() => animateAngleTo(deg)}
                 className={`rounded-[8px] py-2 text-sm disabled:opacity-35 ${
                   active
                     ? "metal-dark font-semibold"
@@ -1990,7 +2151,9 @@ function Turntable({
         <button
           type="button"
           aria-label="右に30度回転"
-          onClick={() => onAngle(angle + 30)}
+          onClick={() =>
+            animateAngleTo(Math.round((angleRef.current + 30) / 30) * 30)
+          }
           className="metal flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#3a3a3c] dark:text-[#f5f5f7]"
         >
           <RotateCw size={17} aria-hidden />
@@ -2002,6 +2165,10 @@ function Turntable({
         max={359}
         value={Math.round(normalized)}
         aria-label="回転角度"
+        onPointerDown={() => {
+          cancelAnimationFrame(angleAnimRef.current);
+          cancelAnimationFrame(momentumRef.current);
+        }}
         onChange={(e) => onAngle(Number(e.target.value))}
         className="mt-1 w-full accent-[var(--text)]"
       />

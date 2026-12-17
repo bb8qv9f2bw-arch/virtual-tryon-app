@@ -283,9 +283,127 @@
   transition: width 0.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* ---- MotionSites viewer staging ----
+   Signature: ghost word behind the subject + cinematic blur entrance.
+   Supporting: liquid-glass floating chips, film grain. Metallic stays on
+   tabs / primary buttons; glass is only for elements floating on stage. */
+
+/* Cinematic stage entrance (blur-rise + settle): avatar appearance,
+   outfit switch, and generation completion all enter this way. */
+@keyframes stage-enter {
+  from { opacity: 0; transform: scale(0.96); filter: blur(10px); }
+  to { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+.stage-enter {
+  animation: stage-enter 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, filter, opacity;
+}
+/* Previous outfit dissolving out underneath the entrance (650ms shared
+   transition feel between the two layers). */
+@keyframes stage-exit {
+  from { opacity: 1; transform: scale(1); filter: blur(0); }
+  to { opacity: 0; transform: scale(1.02); filter: blur(6px); }
+}
+.stage-exit {
+  animation: stage-exit 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, filter, opacity;
+}
+
+/* Ghost word: giant type behind the subject. The avatar frames are opaque
+   studio photos, so multiply blending makes the letters read on the light
+   backdrop and vanish over dark clothing — depth without a cut-out. */
+.ghost-word {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  z-index: 2;
+  white-space: nowrap;
+  text-transform: uppercase;
+  font-family: var(--font-display);
+  font-weight: 800;
+  line-height: 0.9;
+  letter-spacing: -0.03em;
+  color: rgba(29, 29, 31, 0.13);
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  user-select: none;
+}
+@keyframes ghost-in {
+  from { opacity: 0; filter: blur(8px); }
+  to { opacity: 1; filter: blur(0); }
+}
+.ghost-in {
+  animation: ghost-in 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Liquid glass, dark tier adapted for the light studio backdrop: the fill
+   stays deep enough for white 12px text (>5:1 over the stage tile), the
+   edge is a gradient hairline rim instead of a border. Subtle tier blur. */
+.liquid-glass {
+  /* No position here: unlayered CSS would beat Tailwind's layered
+     `absolute` utility and stretch the floating chips full-width.
+     The chips are absolutely positioned, which anchors the ::before rim. */
+  overflow: hidden;
+  border: none;
+  background: rgba(12, 12, 14, 0.52);
+  -webkit-backdrop-filter: blur(6px) saturate(1.3);
+  backdrop-filter: blur(6px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.14),
+    0 4px 14px rgba(0, 0, 0, 0.16);
+}
+.liquid-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.4px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.45) 0%,
+    rgba(255, 255, 255, 0.15) 20%,
+    rgba(255, 255, 255, 0) 40%,
+    rgba(255, 255, 255, 0) 60%,
+    rgba(255, 255, 255, 0.15) 80%,
+    rgba(255, 255, 255, 0.45) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .liquid-glass {
+    background: rgba(12, 12, 14, 0.68);
+  }
+}
+/* Blur-rise entrance for floating glass (generation progress panel). */
+@keyframes glass-rise {
+  from { opacity: 0; transform: translateY(14px); filter: blur(8px); }
+  to { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+.glass-rise {
+  animation: glass-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Film grain over the stage: static SVG fractal noise, unifies the photo,
+   ghost type and backdrop. Sits above the image, below the glass chips. */
+.stage-grain {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0.06;
+  mix-blend-mode: overlay;
+  background-size: 200px 200px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sheet-up, .tab-in, .rise-in, .pulse-soft,
-  .border-beam::before, .progress-metal {
+  .border-beam::before, .progress-metal,
+  .stage-enter, .stage-exit, .ghost-in, .glass-rise {
     animation: none;
   }
   button {
