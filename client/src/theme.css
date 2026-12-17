@@ -1,5 +1,8 @@
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
+/* Vendored Liquid Glass components (bilalgursen/liquid-glass, MIT):
+   scan their utility classes too. */
+@source "./components/liquid-glass";
 
 /*
  * Visual language: Apple DESIGN.md (photography first, chrome recedes,

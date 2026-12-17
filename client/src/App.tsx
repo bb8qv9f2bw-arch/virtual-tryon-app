@@ -39,6 +39,13 @@ import { SafeAreaTopScrim, fileToBase64, setFailureNoticeText } from "@hatch/spa
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+// Liquid Glass UI (bilalgursen/liquid-glass, MIT) — dependency-free
+// components copied verbatim under components/liquid-glass/; only props
+// and className are customized here. GlassLens puts the travelling
+// glass lens on our own tab/radio markup.
+import { GlassActionButton } from "./components/liquid-glass/glass-action-button";
+import { GlassCard } from "./components/liquid-glass/glass-card";
+import { GlassLens } from "./components/liquid-glass/glass-lens";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -53,7 +60,6 @@ type Angle =
   | "back" | "deg210" | "deg240" | "left" | "deg300" | "deg330";
 type Views = Profile["avatarViews"];
 type Job = State["jobs"][number];
-type Variation = State["variations"][number];
 
 type HairstyleId = NonNullable<Parameters<typeof api.updateProfile>[0]["hairstyle"]>;
 
@@ -199,6 +205,10 @@ export function App() {
   const [error, setError] = useState("");
   const [confirmDeleteRender, setConfirmDeleteRender] = useState<number | null>(null);
   const [dismissedPreviewKey, setDismissedPreviewKey] = useState("");
+  // True while a GlassActionButton generation started from this screen
+  // is still running, so the button stays enabled-looking (its own
+  // pending state) instead of being dimmed by the busy lock.
+  const [ownActionPending, setOwnActionPending] = useState(false);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["state"] });
 
@@ -450,6 +460,21 @@ export function App() {
           ? `アバター方向補完中…${pendingJob.savedAngles.length}/${pendingJob.expectedCount}方向完了${queuedJob ? "（終わったらコーデ12方向へ）" : ""}`
           : `生成中…${pendingJob.savedAngles.length}/${pendingJob.expectedCount}方向完了（数分かかるよ）`
     : "";
+  // Generation jobs run for minutes on the server; the glass action
+  // button stays pending until the job it started actually finishes,
+  // so its label morphs 生成中 → 完了 on the button itself.
+  const waitForJob = async (jobId: number): Promise<void> => {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      const snapshot = await api.getState({});
+      const job = snapshot.jobs.find((j) => j.id === jobId);
+      if (!job || job.status === "done") return;
+      if (job.status === "failed") {
+        throw new Error(job.error || "生成に失敗したよ。もう一度試してね");
+      }
+    }
+  };
+
   const visibleItems = items.filter((i) =>
     wardrobeTab === "all"
       ? true
@@ -470,38 +495,58 @@ export function App() {
             保存した顔のまま、髪型・体型・コーデを着せ替え
           </p>
           <div
-            className="metal mt-3 grid grid-cols-2 gap-0.5 rounded-[14px] p-1"
+            className="relative isolate mt-3 grid grid-cols-2 gap-1 rounded-full bg-black/[0.05] p-1 dark:bg-white/[0.08]"
             role="tablist"
             aria-label="画面切り替え"
+            data-glass-host=""
           >
+            <GlassLens value={tab} />
             <button
               type="button"
               role="tab"
               aria-selected={tab === "dress"}
               onClick={() => setTab("dress")}
-              className={`flex items-center justify-center gap-1.5 rounded-[8px] py-2.5 text-sm ${
+              className={`relative flex h-10 items-center justify-center rounded-full text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] ${
                 tab === "dress"
-                  ? "metal-dark font-semibold"
-                  : "font-medium text-[#3a3a3c] dark:text-[#d1d1d6]"
+                  ? "font-semibold text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400"
+                  : "font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
               }`}
             >
-              <Shirt size={16} aria-hidden />
-              着せ替え
+              {tab === "dress" && (
+                <span
+                  aria-hidden
+                  data-glass-highlight=""
+                  className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-700"
+                />
+              )}
+              <span className="relative z-20 flex items-center gap-1.5">
+                <Shirt size={16} aria-hidden />
+                着せ替え
+              </span>
             </button>
             <button
               type="button"
               role="tab"
               aria-selected={tab === "custom"}
               onClick={() => setTab("custom")}
-              className={`flex items-center justify-center gap-1.5 rounded-[8px] py-2.5 text-sm ${
+              className={`relative flex h-10 items-center justify-center rounded-full text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] ${
                 tab === "custom"
-                  ? "metal-dark font-semibold"
-                  : "font-medium text-[#3a3a3c] dark:text-[#d1d1d6]"
+                  ? "font-semibold text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400"
+                  : "font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
               }`}
             >
-              <SlidersHorizontal size={16} aria-hidden />
-              アバターカスタム
-              {hasSavedAvatar && <Lock size={13} aria-hidden />}
+              {tab === "custom" && (
+                <span
+                  aria-hidden
+                  data-glass-highlight=""
+                  className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-700"
+                />
+              )}
+              <span className="relative z-20 flex items-center gap-1.5">
+                <SlidersHorizontal size={16} aria-hidden />
+                アバターカスタム
+                {hasSavedAvatar && <Lock size={13} aria-hidden />}
+              </span>
             </button>
           </div>
         </header>
@@ -735,24 +780,37 @@ export function App() {
                   保存アバターを12方向に拡張（残り{savedMissing.length}方向を追加生成）
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => requestAvatar.mutate()}
-                disabled={busy || !hasAvatarBase}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] py-3.5 font-semibold disabled:opacity-50"
+              <GlassActionButton
+                material="tinted"
+                size="lg"
+                className="mt-2 w-full justify-center bg-white text-neutral-900 dark:bg-neutral-800 dark:text-white"
+                disabled={(busy && !ownActionPending) || !hasAvatarBase}
+                pendingLabel="生成中…12方向ぶん、数分かかるよ"
+                successLabel="アバター生成できたよ"
+                errorLabel="生成に失敗したよ。もう一度押してね"
+                resetAfter={5000}
+                onAction={async () => {
+                  setOwnActionPending(true);
+                  try {
+                    const data = await requestAvatar.mutateAsync();
+                    await waitForJob(data.job.id);
+                  } finally {
+                    setOwnActionPending(false);
+                    invalidate();
+                  }
+                }}
+                onActionError={(e) => setError(errText(e))}
               >
-                {busy ? (
-                  <><Loader2 size={18} className="animate-spin" aria-hidden />{progress || "生成中…"}</>
-                ) : avatarMissing.length === 12 ? (
-                  <><Sparkles size={18} aria-hidden />黒T・黒デニムでアバター生成（12方向）</>
-                ) : avatarPartial ? (
-                  <><RotateCw size={18} aria-hidden />アバターを12方向で再生成</>
-                ) : hasSavedAvatar ? (
-                  <><RefreshCw size={18} aria-hidden />顔から作り直す（写真参照・12方向）</>
-                ) : (
-                  <><RefreshCw size={18} aria-hidden />髪型・骨格を反映してアバター生成（12方向）</>
-                )}
-              </button>
+                {busy && !ownActionPending
+                  ? progress || "生成中…"
+                  : avatarMissing.length === 12
+                    ? "黒T・黒デニムでアバター生成（12方向）"
+                    : avatarPartial
+                      ? "アバターを12方向で再生成"
+                      : hasSavedAvatar
+                        ? "顔から作り直す（写真参照・12方向）"
+                        : "髪型・骨格を反映してアバター生成（12方向）"}
+              </GlassActionButton>
               {pendingJob && (
                 <button
                   type="button"
@@ -789,21 +847,35 @@ export function App() {
                   選ぶと顔ロック変換の対象になるよ
                 </span>
               </p>
-              <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="髪型を選ぶ">
+              <div
+                className="relative isolate mt-3 flex flex-wrap gap-2"
+                role="radiogroup"
+                aria-label="髪型を選ぶ"
+                data-glass-host=""
+              >
+                <GlassLens value={profile.hairstyle} disabled={busy} />
                 {HAIRSTYLES.map(({ id, label }) => (
                   <button
                     key={id}
                     type="button"
-                    aria-pressed={profile.hairstyle === id}
+                    role="radio"
+                    aria-checked={profile.hairstyle === id}
                     disabled={busy}
                     onClick={() => updateProfilePatch.mutate({ hairstyle: id })}
-                    className={`rounded-[var(--radius)] px-3 py-1.5 text-sm disabled:opacity-50 ${
+                    className={`relative flex h-9 items-center rounded-full px-3.5 text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] disabled:opacity-50 ${
                       profile.hairstyle === id
-                        ? "metal-dark font-semibold text-[var(--on-accent)]"
+                        ? "font-semibold text-white dark:text-neutral-900 [[data-glass-traveling]_&]:text-[var(--dim)]"
                         : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
                     }`}
                   >
-                    {label}
+                    {profile.hairstyle === id && (
+                      <span
+                        aria-hidden
+                        data-glass-highlight=""
+                        className="absolute inset-0 rounded-full bg-neutral-900 [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-100"
+                      />
+                    )}
+                    <span className="relative z-20">{label}</span>
                   </button>
                 ))}
               </div>
@@ -1006,22 +1078,37 @@ export function App() {
                   </button>
                 )
               ) : (
-                <button
-                  type="button"
-                  onClick={() => requestOutfit.mutate(Boolean(matchedRender) && !outfitPartial)}
-                  disabled={busy}
-                  className="mt-6 flex w-full items-center justify-center gap-2 rounded-[var(--radius)] metal-dark py-4 text-base font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                <GlassActionButton
+                  material="tinted"
+                  size="lg"
+                  className="mt-6 w-full justify-center bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
+                  disabled={busy && !ownActionPending}
+                  pendingLabel="生成中…12方向ぶん、数分かかるよ"
+                  successLabel="生成できたよ"
+                  errorLabel="生成に失敗したよ。もう一度押してね"
+                  resetAfter={5000}
+                  onAction={async () => {
+                    setOwnActionPending(true);
+                    try {
+                      const data = await requestOutfit.mutateAsync(
+                        Boolean(matchedRender) && !outfitPartial,
+                      );
+                      await waitForJob(data.job.id);
+                    } finally {
+                      setOwnActionPending(false);
+                      invalidate();
+                    }
+                  }}
+                  onActionError={(e) => setError(errText(e))}
                 >
-                  {busy ? (
-                    <><Loader2 size={19} className="animate-spin" aria-hidden />{progress || "生成中…"}</>
-                  ) : needsOutfitGenerate ? (
-                    <><Sparkles size={19} aria-hidden />このコーデで全身生成（12方向）</>
-                  ) : outfitPartial ? (
-                    <><RotateCw size={19} aria-hidden />残り{stageMissing.length}方向を生成</>
-                  ) : (
-                    <><RefreshCw size={19} aria-hidden />このコーデを再生成</>
-                  )}
-                </button>
+                  {busy && !ownActionPending
+                    ? progress || "生成中…"
+                    : needsOutfitGenerate
+                      ? "このコーデで全身生成（12方向）"
+                      : outfitPartial
+                        ? `残り${stageMissing.length}方向を生成`
+                        : "このコーデを再生成"}
+                </GlassActionButton>
               )}
               {pendingJob && (
                 <button
@@ -1676,6 +1763,12 @@ function Turntable({
       const bestDiff = Math.abs(((normalized - best.deg + 540) % 360) - 180);
       return diff < bestDiff ? entry : best;
     }, ANGLES[0] ?? { angle: "front" as Angle, label: "正面", deg: 0 });
+  // Cardinal direction the glass lens rests on (nearest generated one).
+  const activeCardinal =
+    CARDINAL_ANGLES.find(({ angle: a, deg }) => {
+      const diff = ((normalized - deg + 540) % 360) - 180;
+      return Math.abs(diff) <= 45 && Boolean(views[a]);
+    })?.angle ?? null;
   const squeeze = 1 - 0.05 * Math.sin(frac * Math.PI);
   const primarySrc = frameA ? (views[frameA.angle] ?? null) : null;
   // Identity of what's on stage (raw front frame; normalization swaps in a
@@ -2070,14 +2163,14 @@ function Turntable({
           </p>
         )}
         {badge && (
-          <p className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 w-max max-w-[calc(100%-8rem)] rounded-[12px] px-3 py-1.5 text-left text-xs font-semibold text-white">
+          <GlassCard className="pointer-events-none absolute left-3 top-3 z-10 w-max max-w-[calc(100%-8rem)] rounded-[12px] px-3 py-1.5 text-left text-xs font-semibold">
             {badge}
-          </p>
+          </GlassCard>
         )}
         {heightLabel && (
-          <p className="liquid-glass pointer-events-none absolute bottom-3 left-3 z-10 rounded-full px-2.5 py-1 text-sm font-semibold tabular-nums text-white">
+          <GlassCard className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-full px-3 py-1 text-sm font-semibold tabular-nums">
             {heightLabel}
-          </p>
+          </GlassCard>
         )}
         {zoom > 1 ? (
           <button
@@ -2096,21 +2189,21 @@ function Turntable({
           </p>
         )}
         {progress && progress.total > 1 && (
-          <div className="liquid-glass glass-rise pointer-events-none absolute inset-x-3 bottom-12 z-10 rounded-[16px] px-3.5 py-2.5">
-            <div className="flex items-baseline justify-between text-xs font-semibold text-white">
+          <GlassCard className="glass-rise pointer-events-none absolute inset-x-3 bottom-12 z-10 rounded-[16px] px-3.5 py-2.5">
+            <div className="flex items-baseline justify-between text-xs font-semibold">
               <span>生成中 {progress.done}/{progress.total}方向</span>
               <NumberTicker
                 value={Math.round((progress.done / progress.total) * 100)}
                 suffix="%"
               />
             </div>
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/25">
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-black/15 dark:bg-white/25">
               <div
                 className="progress-metal h-full rounded-full"
                 style={{ width: `${Math.max((progress.done / progress.total) * 100, 3)}%` }}
               />
             </div>
-          </div>
+          </GlassCard>
         )}
       </div>
       </div>
@@ -2126,24 +2219,37 @@ function Turntable({
         >
           <RotateCcw size={17} aria-hidden />
         </button>
-        <div className="metal grid flex-1 grid-cols-4 gap-0.5 rounded-[14px] p-1" role="group" aria-label="向き">
+        <div
+          className="relative isolate grid flex-1 grid-cols-4 gap-1 rounded-full bg-black/[0.05] p-1 dark:bg-white/[0.08]"
+          role="radiogroup"
+          aria-label="向き"
+          data-glass-host=""
+        >
+          <GlassLens value={activeCardinal} />
           {CARDINAL_ANGLES.map(({ angle: a, label, deg }) => {
-            const diff = ((normalized - deg + 540) % 360) - 180;
-            const active = Math.abs(diff) <= 45 && Boolean(views[a]);
+            const active = activeCardinal === a;
             return (
               <button
                 key={a}
                 type="button"
-                aria-pressed={active}
+                role="radio"
+                aria-checked={active}
                 disabled={!views[a]}
                 onClick={() => animateAngleTo(deg)}
-                className={`rounded-[8px] py-2 text-sm disabled:opacity-35 ${
+                className={`relative flex h-10 items-center justify-center rounded-full text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] disabled:opacity-35 ${
                   active
-                    ? "metal-dark font-semibold"
-                    : "font-medium text-[#3a3a3c] dark:text-[#d1d1d6]"
+                    ? "font-semibold text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400"
+                    : "font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
                 }`}
               >
-                {label}
+                {active && (
+                  <span
+                    aria-hidden
+                    data-glass-highlight=""
+                    className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-700"
+                  />
+                )}
+                <span className="relative z-20">{label}</span>
               </button>
             );
           })}
@@ -2224,31 +2330,41 @@ function SkeletonControls({
           体型の寄せ方。顔ロック変換で反映されるよ
         </span>
       </p>
-      <div className="mt-3 grid grid-cols-3 gap-2" role="group" aria-label="骨格タイプを選ぶ">
-        {SKELETONS.map(({ id, label, desc }) => (
+      <div
+        className="relative isolate mt-3 grid grid-cols-3 gap-1 rounded-full bg-black/[0.05] p-1 dark:bg-white/[0.08]"
+        role="radiogroup"
+        aria-label="骨格タイプを選ぶ"
+        data-glass-host=""
+      >
+        <GlassLens value={profile.skeletonType} disabled={disabled} />
+        {SKELETONS.map(({ id, label }) => (
           <button
             key={id}
             type="button"
-            aria-pressed={profile.skeletonType === id}
+            role="radio"
+            aria-checked={profile.skeletonType === id}
             disabled={disabled}
             onClick={() => onPatch({ skeletonType: id })}
-            className={`rounded-[var(--radius)] px-3 py-3 text-left disabled:opacity-50 ${
+            className={`relative flex h-10 items-center justify-center rounded-full text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] disabled:opacity-50 ${
               profile.skeletonType === id
-                ? "metal-dark text-[var(--on-accent)]"
-                : "border border-[var(--border)] bg-[var(--surface)]"
+                ? "font-semibold text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400"
+                : "font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
             }`}
           >
-            <span className="block text-sm font-semibold">{label}</span>
-            <span
-              className={`mt-1 block text-[11px] leading-snug ${
-                profile.skeletonType === id ? "opacity-80" : "text-[var(--dim)]"
-              }`}
-            >
-              {desc}
-            </span>
+            {profile.skeletonType === id && (
+              <span
+                aria-hidden
+                data-glass-highlight=""
+                className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-700"
+              />
+            )}
+            <span className="relative z-20">{label}</span>
           </button>
         ))}
       </div>
+      <p className="mt-2 px-1 text-sm text-[var(--dim)]">
+        {SKELETONS.find((sk) => sk.id === profile.skeletonType)?.desc}
+      </p>
       <div className="mt-4 space-y-4">
         {sliders.map(({ label, low, high, value, set, commit, field }) => (
           <div key={label}>
