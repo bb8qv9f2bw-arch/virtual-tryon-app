@@ -1,0 +1,23 @@
+# Personal data — never commit
+app.db
+*.db
+*.sqlite
+blobs/
+audits/
+.harness/
+
+# Build artifacts
+node_modules/
+.space-build/
+.space-build-cvm/
+client/dist/
+client/dist-cvm/
+server/dist/
+*.tsbuildinfo
+.tsbuildinfo.*
+
+# Secrets / local
+.env
+.env.*
+!.env.example
+.DS_Store
