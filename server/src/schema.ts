@@ -50,8 +50,11 @@ export const profile = sqliteTable("profile", {
   savedShoulderWidth: integer("saved_shoulder_width"),
   savedNeckLength: integer("saved_neck_length"),
   savedLegLength: integer("saved_leg_length"),
-  // Variation confirmed before all its angles finished: remaining angles
-  // mirror into the saved avatar as they are generated.
+  // A new photo-based avatar starts a distinct cache namespace.
+  baseId: integer("base_id").notNull().default(0),
+  avatarSettingsJson: text("avatar_settings_json").notNull().default("{}"),
+  photoRevision: integer("photo_revision").notNull().default(0),
+  // Confirmation intent only, committed when all angles are present.
   appliedVariationId: integer("applied_variation_id"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
@@ -84,6 +87,7 @@ export const items = sqliteTable("items", {
   })
     .notNull()
     .default("other"),
+  revision: integer("revision").notNull().default(0),
   sourceBlobKey: text("source_blob_key").notNull(),
   // English garment fragment derived from the screenshot; user-editable.
   garmentDesc: text("garment_desc").notNull().default(""),
@@ -135,6 +139,7 @@ export const renders = sqliteTable("renders", {
   // savedAvatarAt of the locked avatar this render was generated from
   // (null = generated from reference photos). Re-saving the avatar makes
   // older renders a different combination.
+  inputKey: text("input_key").notNull().default(""),
   baseAvatarSavedAt: integer("base_avatar_saved_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
@@ -163,6 +168,8 @@ export const generationJobs = sqliteTable("generation_jobs", {
   // How many angles this job must save to be done (12 for a full turntable,
   // fewer for a fill of only the missing directions, 1 for try-on).
   expectedCount: integer("expected_count").notNull().default(4),
+  planJson: text("plan_json").notNull().default("{}"),
+  draftJson: text("draft_json").notNull().default("{}"),
   taskId: text("task_id"),
   error: text("error").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -178,6 +185,7 @@ export const generationJobs = sqliteTable("generation_jobs", {
 // needs no generation. views_json maps angle -> blob key (all 12 angles).
 export const avatarVariations = sqliteTable("avatar_variations", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  baseId: integer("base_id").notNull().default(-1),
   settingsKey: text("settings_key").notNull().unique(),
   hairstyle: text("hairstyle").notNull().default("keep"),
   hairstyleCustom: text("hairstyle_custom").notNull().default(""),

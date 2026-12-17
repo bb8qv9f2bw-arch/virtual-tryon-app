@@ -1,0 +1,167 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, mock, test } from "bun:test";
+import { drizzle } from "drizzle-orm/bun-sqlite";
+import { z } from "zod";
+import * as schema from "../server/src/schema";
+import journal from "../drizzle/meta/_journal.json";
+
+mock.module("@hatch/space-sdk", () => ({ z, defineAction: (a: unknown) => a }));
+const { Actions } = await import("../server/src/actions");
+const angles = ["front","deg30","deg60","right","deg120","deg150","back","deg210","deg240","left","deg300","deg330"] as const;
+const open: Database[] = [];
+afterEach(() => { for (const db of open.splice(0)) db.close(); });
+const image = (label: string) => ({dataBase64: Buffer.from(label).toString("base64"),mimeType:"image/png"});
+const empty = {outerId:null, topsId:null, bottomsId:null, shoesId:null};
+
+async function setup(legacy = false) {
+  const sqlite = new Database(":memory:");
+  open.push(sqlite);
+  for (const {tag} of journal.entries) {
+    if (legacy && tag.startsWith("0007")) {
+      sqlite.exec("INSERT INTO profile(id,updated_at,saved_avatar_at,saved_avatar_front_blob_key,avatar_blob_key,appearance_desc) VALUES(1,1,1,'old','old','description')");
+    }
+    sqlite.exec(await Bun.file(import.meta.dir + "/../drizzle/" + tag + ".sql").text());
+  }
+  const db = drizzle(sqlite, {schema});
+  const blobs = new Map<string,string>();
+  const messages: string[] = [];
+  const ctx = {
+    db:()=>db, slug:"test", spaceDir:"/test", invalidateQueries(){},
+    agent: {
+      async spawnTask(text:string){messages.push(text); return {ok:true,taskId:String(messages.length)}},
+      async status(){return {status:"running"}}
+    },
+    blobs: {
+      async put(key:string,data:Buffer){blobs.set(key,data.toString())},
+      async delete(key:string){blobs.delete(key)},
+      async getUrl(key:string){return blobs.get(key) ?? key}
+    },
+    inference:{async complete(){return {description:"description"}}}
+  };
+  async function run<K extends keyof typeof Actions>(name:K, args:unknown={}) {
+    const a=Actions[name];
+    return a.response.parse(await a.handler(ctx as never,a.request.parse(args) as never)) as z.infer<typeof Actions[K]["response"]>;
+  }
+  const state=()=>run("getState");
+  const save=(jobId:number,angle:string,label:string)=>run("saveGeneratedView",{jobId,angle,image:image(label+angle)});
+  const fill=async(id:number,label:string, start=0)=>{for(const angle of angles.slice(start)) await save(id,angle,label)};
+  const avatar=async(label:string)=>{
+    const {job}=await run("requestAvatarGeneration");
+    await fill(job.id,label);
+    await run("saveAvatar");
+  };
+  const vary=async()=>{
+    await run("updateProfile",{hairstyle:"short"});
+    return run("requestAvatarVariation");
+  };
+  const item=()=>db.insert(schema.items).values({category:"tops",sourceBlobKey:"shirt",garmentDesc:"tee",sizeLabel:"M",dimensionsText:"65cm",fitNote:"65 cm long"}).returning().get();
+  if(!legacy) {await run("uploadProfilePhotos",{images:[image("photo")]});await avatar("A")}
+  return {ctx,db,sqlite,run,state,save,fill,avatar,vary,item,blobs,messages};
+}
+
+for(const action of ["cancelGenerationJob","failGenerationJob"] as const) {
+  test("early confirmation, "+action+", resume and publish once",async()=>{
+    const t=await setup();
+    const {variation,job}=await t.vary();
+    await t.save(job!.id,"front","B");
+    const confirm=()=>t.run("confirmVariation",{variationId:variation.id});
+    expect((await t.state()).profile!.savedAvatarViews.front).toBe("Afront");
+    await confirm();
+    expect((await t.state()).profile!.savedAvatarViews.front).toBe("Afront");
+    await t.run(action,{jobId:job!.id,error:"test"});
+    expect((await t.state()).profile!.appliedVariationId).toBeNull();
+    await expect(confirm()).rejects.toThrow();
+    const next=await t.vary();
+    expect(next.job!.expectedCount).toBe(11);
+    await confirm();
+    await t.fill(next.job!.id,"B",1);
+    const profile=(await t.state()).profile!;
+    expect(Object.values(profile.savedAvatarViews)).toEqual(angles.map(a=>"B"+a));
+    expect(profile.appliedVariationId).toBeNull();
+    await t.run("updateProfile",{hairstyle:"keep"});
+    const cached=await t.run("requestAvatarVariation");
+    expect(cached.cached).toBe(true);
+    await t.run("confirmVariation",{variationId:cached.variation.id});
+    expect((await t.state()).profile!.savedAvatarViews.front).toBe("Afront");
+  });
+}
+
+test("new identity rejects prior variations and interrupted draft cannot replace old angles",async()=>{
+  const t=await setup();
+  const b=await t.vary();await t.fill(b.job!.id,"B");
+  await t.run("updateProfile",{hairstyle:"keep"});
+  const draft=(await t.run("requestAvatarGeneration")).job;
+  await t.save(draft.id,"front","C");
+  await expect(t.run("saveAvatar")).rejects.toThrow();
+  await t.run("cancelGenerationJob",{jobId:draft.id});
+  expect((await t.state()).profile!.avatarViews.front).toBe("Afront");
+  await t.run("removeSavedAvatar");
+  await t.avatar("C");
+  expect([...t.blobs.values()]).toContain("Afront");
+  await expect(t.run("confirmVariation",{variationId:b.variation.id})).rejects.toThrow();
+  expect((await t.vary()).cached).toBe(false);
+});
+
+test("failed start, missing photos, partial task completion and retry",async()=>{
+  const t=await setup();
+  await t.run("deleteProfilePhoto",{id:1});
+  await expect(t.run("requestAvatarGeneration")).rejects.toThrow();
+  expect((await t.state()).jobs[0]!.status).toBe("done");
+  await t.run("uploadProfilePhotos",{images:[image("other")]});
+  const spawn=t.ctx.agent.spawnTask;
+  t.ctx.agent.spawnTask=async()=>{throw Error("offline")};
+  await expect(t.run("requestAvatarGeneration")).rejects.toThrow();
+  expect((await t.state()).jobs[0]!.status).toBe("failed");
+  t.ctx.agent.spawnTask=spawn;
+  const [a,b]=await Promise.all([t.run("requestAvatarGeneration"),t.run("requestAvatarGeneration")]);
+  expect(a.job.id).toBe(b.job.id);
+  expect(t.messages.length).toBe(2);
+  await t.save(a.job.id,"front","B");
+  t.ctx.agent.status=async()=>({status:"completed",returnContractStatus:"satisfied"});
+  expect((await t.state()).jobs[0]!.status).toBe("failed");
+});
+
+test("cancellation during blob write is terminal",async()=>{
+  const t=await setup();
+  const b=await t.vary();
+  const initial=t.blobs.size;
+  const put=t.ctx.blobs.put;
+  t.ctx.blobs.put=async(k,v)=>{await put(k,v);await t.run("cancelGenerationJob",{jobId:b.job!.id})};
+  const saved=await t.save(b.job!.id,"front","B");
+  expect(saved.job.status).toBe("failed");
+  expect(t.blobs.size).toBe(initial);
+  expect((await t.run("failGenerationJob",{jobId:1,error:"late"})).job.status).toBe("done");
+});
+
+test("size revision, history deletion and late callback",async()=>{
+  const t=await setup(); const i=t.item();
+  const selection={...empty,topsId:i.id};
+  const render=()=>t.run("requestRenderGeneration",{selection});
+  const old=await render();await t.save(old.job.id,"front","M");
+  await t.run("cancelGenerationJob",{jobId:old.job.id});
+  const updated=await t.run("updateItem",{id:i.id,sizeLabel:"L",dimensionsText:"72cm"});
+  expect(updated.item.fitNote).toBe("");
+  const next=await render();expect(next.render.id).not.toBe(old.render.id);
+  expect(next.job.expectedCount).toBe(12);
+  expect(t.messages.at(-1)).not.toContain("65 cm");
+  await t.run("deleteRender",{id:next.render.id});
+  const n=t.blobs.size;await t.fill(next.job.id,"L");expect(t.blobs.size).toBe(n);
+  await t.run("deleteItem",{id:i.id});
+  const state=await t.state();
+  expect(state.selection.topsId).toBeNull();
+  expect(state.renders[0]!.topsId).toBe(i.id);
+  expect(state.renders[0]!.current).toBe(false);
+});
+
+test("legacy migration, validated directions, fill then auto-start queued outfit",async()=>{
+  const t=await setup(true);
+  await t.run("updateProfile",{skeletonType:"natural"});
+  expect((await t.state()).profile!.savedSkeletonType).toBe("wave");
+  const r=await t.run("requestRenderGeneration",{selection:{...empty,topsId:t.item().id}});
+  expect(r.job.status).toBe("queued");
+  const fill=(await t.state()).jobs.find(j=>j.kind==="saved-avatar")!;
+  await expect(t.save(fill.id,"front","wrong")).rejects.toThrow();
+  await t.fill(fill.id,"A",1);
+  expect((await t.state()).jobs.find(j=>j.id===r.job.id)!.status).toBe("pending");
+  expect(t.messages.at(-1)).toContain("wave-type");
+});

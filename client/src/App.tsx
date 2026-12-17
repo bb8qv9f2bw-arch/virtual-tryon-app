@@ -1,3 +1,4 @@
+import { exteriorMask, subjectBounds } from "./frame";
 import {
 useEffect,
 useRef,
@@ -215,18 +216,42 @@ export function App() {
   const state = useQuery({
     queryKey: ["state"],
     queryFn: () => api.getState({}),
-    refetchInterval: (query) =>
-      query.state.data?.jobs.some(
-        (j) => j.status === "pending" || j.status === "queued",
-      )
-        ? 4000
-        : false,
   });
+  const jobSignature = JSON.stringify(state.data?.jobs);
+  const tracking = state.data?.jobs.some(j => j.status === "pending" || j.status === "queued");
+  useEffect(() => {
+    if (!tracking) return;
+    let checking = false;
+    const timer = window.setInterval(async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        const response = await api.getProgress({});
+        if (JSON.stringify(response.jobs) !== jobSignature) {
+          await queryClient.invalidateQueries({queryKey:["state"]});
+        }
+      } catch {
+        // A transient connection failure should not stop future polls.
+      } finally { checking = false; }
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [tracking, jobSignature, queryClient]);
+  const [historyId, setHistoryId] = useState<number | null>(null);
+  const [viewerVersion, resetViewer] = useState(0);
+  useEffect(() => {
+    if (!tracking) return;
+    const refresh = () => {
+      if (!document.hidden) void queryClient.invalidateQueries({queryKey:["state"]});
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [tracking, queryClient]);
+
   const [tab, setTab] = useState<"dress" | "custom">("dress");
   const [sheet, setSheet] = useState<Slot | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [wardrobeTab, setWardrobeTab] = useState<"all" | Slot | "other">("all");
-  const [angle, setAngle] = useState(0);
+
   const [dismissedJobId, setDismissedJobId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -257,24 +282,22 @@ export function App() {
     jobs.find((j) => j.status === "queued") ??
     null;
   const queuedJob = jobs.find((j) => j.status === "queued") ?? null;
-  const latestFailedJob =
-    jobs.find((j) => j.status === "failed" && j.id !== dismissedJobId) ?? null;
+  const latestFailedJob = jobs[0]?.status === "failed" && jobs[0].id !== dismissedJobId
+    ? jobs[0] : null;
   const hasSavedAvatar = Boolean(
     profile && ANGLES.some(({ angle }) => profile.savedAvatarViews[angle]),
   );
   const savedMissing = profile ? missingAngles(profile.savedAvatarViews) : [];
-  const effectiveHairstyle = hasSavedAvatar
-    ? (profile?.savedHairstyle ?? "keep")
-    : (profile?.hairstyle ?? "keep");
+  const history = renders.find(r => r.id === historyId);
+  const historyAvailable = history && SLOTS.every(({slot,key}) =>
+    history[key] === null || items.some(i => i.id === history[key] && i.category === slot));
   const matchedRender =
     renders.find(
       (r) =>
-        sameSelection(r, selection) &&
-        r.hairstyle === effectiveHairstyle &&
-        r.baseAvatarSavedAt === (hasSavedAvatar ? (profile?.savedAvatarAt ?? null) : null),
+        r.current && sameSelection(r, selection),
     ) ?? null;
   const defaultSelection = isDefaultSelection(selection);
-  const stageViews: Views = matchedRender
+  const stageViews: Views = history ? history.views : matchedRender
     ? matchedRender.views
     : hasSavedAvatar && profile
       ? profile.savedAvatarViews
@@ -327,7 +350,7 @@ export function App() {
       )) ||
     null;
   const variationJob =
-    jobs.find((j) => j.kind === "variation" && j.status === "pending") ?? null;
+    jobs.find(j => j.kind === "variation" && j.variationId === matchingVariation?.id && j.status === "pending") ?? null;
   const previewVariation =
     settingsChanged &&
     matchingVariation?.views.front &&
@@ -341,6 +364,7 @@ export function App() {
       profile &&
       !(
         v.hairstyle === profile.savedHairstyle &&
+        (v.hairstyle !== "custom" || v.hairstyleCustom.trim() === profile.savedHairstyleCustom.trim()) &&
         v.skeletonType === profile.savedSkeletonType &&
         v.shoulderWidth === profile.savedShoulderWidth &&
         v.neckLength === profile.savedNeckLength &&
@@ -360,6 +384,7 @@ export function App() {
   const equip = (slot: Slot, itemId: number | null) => {
     const key = SLOTS.find((s) => s.slot === slot)?.key;
     if (!key) return;
+    setHistoryId(null);
     setNotice("");
     setSelection.mutate({ ...selection, [key]: itemId });
   };
@@ -371,12 +396,9 @@ export function App() {
       api.requestRenderGeneration({ selection, forceNew }),
     onSuccess: () => {
       setError("");
-      setAngle(0);
-      setNotice(
-        savedMissing.length > 0
-          ? `先に保存アバターの残り${savedMissing.length}方向を作って、そのあとコーデを12方向で生成するよ`
-          : "生成を開始したよ。12方向ぶんで数分かかるよ",
-      );
+      setHistoryId(null);
+      resetViewer(v => v + 1);
+      setNotice("");
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -386,8 +408,8 @@ export function App() {
     mutationFn: () => api.requestAvatarGeneration({}),
     onSuccess: () => {
       setError("");
-      setAngle(0);
-      setNotice("アバター生成を開始したよ。写真を参照して作るから数分かかるよ");
+      resetViewer(v => v + 1);
+      setNotice("");
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -397,7 +419,7 @@ export function App() {
     mutationFn: () => api.requestSavedAvatarFill({}),
     onSuccess: () => {
       setError("");
-      setNotice("保存アバターの残り方向を生成中だよ。既存の方向はそのまま残るよ");
+      setNotice("");
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -408,11 +430,7 @@ export function App() {
     onSuccess: (data) => {
       setError("");
       setDismissedPreviewKey("");
-      setNotice(
-        data.cached
-          ? "キャッシュ済みの組み合わせだよ。正面プレビューを確認して確定してね"
-          : "顔ロック変換を開始したよ。正面ができたらすぐプレビューに出るよ",
-      );
+      setNotice(data.cached ? "保存済みのプレビューを確認してください" : "");
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -420,9 +438,9 @@ export function App() {
 
   const confirmVariation = useMutation({
     mutationFn: (variationId: number) => api.confirmVariation({ variationId }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       setError("");
-      setNotice("確定したよ。保存アバターに反映済み（残りの方向は背景で続けて反映されるよ）");
+      setNotice(data.profile.appliedVariationId ? "" : "保存アバターに反映しました");
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -430,7 +448,7 @@ export function App() {
 
   const cancelJob = useMutation({
     mutationFn: (jobId: number) => api.cancelGenerationJob({ jobId }),
-    onSuccess: () => invalidate(),
+    onSuccess: () => { setNotice(""); return invalidate(); },
     onError: (e) => setError(errText(e)),
   });
 
@@ -475,7 +493,8 @@ export function App() {
 
   const busy =
     Boolean(pendingJob) || requestOutfit.isPending || requestAvatar.isPending ||
-    requestSavedFill.isPending;
+    requestSavedFill.isPending || requestVariation.isPending || confirmVariation.isPending ||
+    saveAvatar.isPending || removeSavedAvatar.isPending || updateProfilePatch.isPending;
   const progress = pendingJob
     ? pendingJob.kind === "tryon"
       ? "試着画像を生成中…写真を参照してるよ"
@@ -493,9 +512,10 @@ export function App() {
   const waitForJob = async (jobId: number): Promise<void> => {
     for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 5000));
-      const snapshot = await api.getState({});
+      const snapshot = await api.getProgress({});
       const job = snapshot.jobs.find((j) => j.id === jobId);
-      if (!job || job.status === "done") return;
+      if (!job) throw new Error("履歴から生成結果を確認してください");
+      if (job.status === "done") return;
       if (job.status === "failed") {
         throw new Error(job.error || "生成に失敗したよ。もう一度試してね");
       }
@@ -599,8 +619,7 @@ export function App() {
             <section aria-label="アバターカスタム" className="lg:sticky lg:top-4">
               <Turntable
                 views={avatarViews}
-                angle={angle}
-                onAngle={setAngle}
+                resetVersion={viewerVersion}
                 ghostWord="AVATAR"
                 badge={
                   busy
@@ -667,7 +686,7 @@ export function App() {
                 <p className="mt-3 text-center text-sm font-semibold text-[var(--dim)]">{notice}</p>
               )}
 
-              {hasSavedAvatar && settingsChanged && !previewVariation && (
+              {hasSavedAvatar && settingsChanged && savedMissing.length === 0 && !previewVariation && (
                 <div className="rise-in mt-6 rounded-[16px] border border-[var(--border)] bg-[var(--surface)] p-4">
                   <p className="flex items-center gap-1.5 font-semibold">
                     <ScanFace size={17} aria-hidden />
@@ -730,19 +749,30 @@ export function App() {
                       total={12}
                       active={Boolean(variationJob)}
                     />
+                    {!previewVariation.complete && !variationJob ? (
+                      <button type="button" disabled={busy || savedMissing.length > 0}
+                        onClick={() => requestVariation.mutate()}
+                        className="metal-dark mt-3 w-full rounded-xl py-3 font-semibold disabled:opacity-50">
+                        残りの方向を再開
+                      </button>
+                    ) : profile.appliedVariationId === previewVariation.id ? (
+                      <p role="status" className="mt-3 text-sm">確定を受け付けました。12方向がそろうと保存版が切り替わります。</p>
+                    ) : (
                     <button
                       type="button"
                       onClick={() => confirmVariation.mutate(previewVariation.id)}
-                      disabled={confirmVariation.isPending}
+                      disabled={confirmVariation.isPending || cancelJob.isPending || (busy && !variationJob)}
                       className="metal-dark mt-3 flex w-full items-center justify-center gap-2 rounded-[var(--radius)] py-3.5 font-semibold disabled:opacity-50"
                     >
                       <Check size={18} aria-hidden />
                       {previewVariation.complete
                         ? "この髪型・体型で確定する"
-                        : "確定する（残りは背景で続けて反映）"}
+                        : "確定する（12方向がそろったら反映）"}
                     </button>
+                    )}
                     <button
                       type="button"
+                      disabled={confirmVariation.isPending || cancelJob.isPending}
                       onClick={() => {
                         if (variationJob) cancelJob.mutate(variationJob.id);
                         setDismissedPreviewKey(
@@ -811,7 +841,7 @@ export function App() {
                 material="tinted"
                 size="lg"
                 className="mt-2 w-full justify-center bg-white text-neutral-900 dark:bg-neutral-800 dark:text-white"
-                disabled={(busy && !ownActionPending) || !hasAvatarBase}
+                disabled={(busy && !ownActionPending) || !hasAvatarBase || !profile?.photos.length}
                 pendingLabel="生成中…12方向ぶん、数分かかるよ"
                 successLabel="アバター生成できたよ"
                 errorLabel="生成に失敗したよ。もう一度押してね"
@@ -912,6 +942,7 @@ export function App() {
                   {...FIELDS.updateProfile.hairstyleCustom}
                   placeholder="例：silver ash center-part, medium length"
                   defaultValue={profile.hairstyleCustom}
+                  disabled={busy}
                   onBlur={(e) =>
                     updateProfilePatch.mutate({ hairstyleCustom: e.target.value })
                   }
@@ -942,6 +973,7 @@ export function App() {
               )}
               <ProfileForm
                 key={`${profile?.photos.length ?? 0}-${profile?.photoUrl ?? "new"}`}
+                generating={busy}
                 profile={profile}
                 onChanged={invalidate}
               />
@@ -954,11 +986,10 @@ export function App() {
             <section aria-label="着せ替え" className="lg:sticky lg:top-4">
               <Turntable
                 views={stageViews}
-                angle={angle}
-                onAngle={setAngle}
-                ghostWord={ghostWord}
+                resetVersion={viewerVersion}
+                ghostWord={history ? "HISTORY" : ghostWord}
                 badge={
-                  busy
+                  history ? "履歴を表示中" : busy
                     ? progress
                     : needsOutfitGenerate
                       ? hasSavedAvatar
@@ -973,7 +1004,7 @@ export function App() {
                             : null
                 }
                 heightLabel={
-                  profile.heightCm || profile.weightKg
+                  !history && (profile.heightCm || profile.weightKg)
                     ? [profile.heightCm ? `${profile.heightCm}cm` : null,
                        profile.weightKg ? `${profile.weightKg}kg` : null]
                         .filter(Boolean).join(" / ")
@@ -987,6 +1018,19 @@ export function App() {
                 }
               />
 
+              {history && (
+                <div className="mt-4 space-y-2 text-sm">
+                  <p>履歴の画像を表示中です。下のスロットは現在の選択です。</p>
+                  {historyAvailable && (
+                    <button type="button" className="metal-dark w-full rounded-xl py-3" disabled={busy}
+                      onClick={() => {
+                        const {outerId, topsId, bottomsId, shoesId} = history;
+                        setSelection.mutate({outerId, topsId, bottomsId, shoesId}, {onSuccess: () => setHistoryId(null)});
+                      }}>この組み合わせを現在のアバターで試す</button>
+                  )}
+                  <button type="button" className="w-full py-2" onClick={() => setHistoryId(null)}>現在のコーデに戻る</button>
+                </div>
+              )}
               <div className="mt-6" role="group" aria-label="着せ替えスロット">
                 {SLOTS.map(({ slot, label, defaultLabel }) => {
                   const item = equipped(slot);
@@ -1089,7 +1133,7 @@ export function App() {
                 <p className="mt-3 text-center text-sm font-semibold text-[var(--dim)]">{notice}</p>
               )}
 
-              {defaultSelection && !matchedRender ? (
+              {history ? null : defaultSelection && !matchedRender ? (
                 hasSavedAvatar ? (
                   <p className="mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3.5 text-center text-sm font-semibold text-[var(--dim)]">
                     保存済みアバターを表示中。服を選ぶと、この顔・体型のまま着せ替えて生成するよ
@@ -1109,7 +1153,7 @@ export function App() {
                   material="tinted"
                   size="lg"
                   className="mt-6 w-full justify-center bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900"
-                  disabled={busy && !ownActionPending}
+                  disabled={(busy && !ownActionPending) || (!hasSavedAvatar && !profile.photos.length)}
                   pendingLabel="生成中…12方向ぶん、数分かかるよ"
                   successLabel="生成できたよ"
                   errorLabel="生成に失敗したよ。もう一度押してね"
@@ -1169,7 +1213,7 @@ export function App() {
                     {renders.map((render, renderIndex) => {
                       const thumb = render.views.front ?? render.views.right ??
                         render.views.back ?? render.views.left;
-                      const active = sameSelection(render, selection);
+                      const active = render.id === (history ?? matchedRender)?.id;
                       return (
                         <li
                           key={render.id}
@@ -1179,21 +1223,8 @@ export function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              setAngle(0);
-                              const renderHairstyle = HAIRSTYLES.find(
-                                (h) => h.id === render.hairstyle,
-                              )?.id;
-                              if (
-                                !hasSavedAvatar &&
-                                renderHairstyle &&
-                                renderHairstyle !== profile.hairstyle
-                              ) {
-                                updateProfilePatch.mutate({ hairstyle: renderHairstyle });
-                              }
-                              setSelection.mutate({
-                                outerId: render.outerId, topsId: render.topsId,
-                                bottomsId: render.bottomsId, shoesId: render.shoesId,
-                              });
+                              setHistoryId(render.id);
+                              resetViewer(v => v + 1);
                             }}
                             aria-label={`コーデを読み込む（${new Date(render.createdAt).toLocaleDateString("ja-JP")}生成）`}
                             aria-pressed={active}
@@ -1575,24 +1606,9 @@ async function normalizeFrame(url: string): Promise<string> {
       bottomColor = [0, 1, 2].map(
         (c) => Math.round(((corners[2]?.[c] ?? 237) + (corners[3]?.[c] ?? 237)) / 2),
       );
-      let x0 = aw, y0 = ah, x1 = -1, y1 = -1;
-      for (let y = 0; y < ah; y += 2) {
-        for (let x = 0; x < aw; x += 2) {
-          const i = (y * aw + x) * 4;
-          const diff = Math.max(
-            Math.abs((data[i] ?? 0) - (avg[0] ?? 0)),
-            Math.abs((data[i + 1] ?? 0) - (avg[1] ?? 0)),
-            Math.abs((data[i + 2] ?? 0) - (avg[2] ?? 0)),
-          );
-          if (diff > 30) {
-            if (x < x0) x0 = x;
-            if (x > x1) x1 = x;
-            if (y < y0) y0 = y;
-            if (y > y1) y1 = y;
-          }
-        }
-      }
-      if (x1 > x0 && y1 - y0 > ah * 0.3) {
+      const bounds = subjectBounds(data, aw, ah, avg);
+      if (bounds) {
+        const { x0, y0, x1, y1 } = bounds;
         const sx = img.naturalWidth / aw;
         const sy = img.naturalHeight / ah;
         bbox = { x0: x0 * sx, y0: y0 * sy, x1: x1 * sx, y1: y1 * sy };
@@ -1623,12 +1639,14 @@ async function normalizeFrame(url: string): Promise<string> {
     try {
       const imageData = ctx2d.getImageData(0, 0, W, H);
       const px = imageData.data;
+      const exterior = exteriorMask(px, W, H, topColor, bottomColor);
       for (let y = 0; y < H; y++) {
         const t = y / H;
         const er = (topColor[0] ?? 237) + ((bottomColor[0] ?? 237) - (topColor[0] ?? 237)) * t;
         const eg = (topColor[1] ?? 237) + ((bottomColor[1] ?? 237) - (topColor[1] ?? 237)) * t;
         const eb = (topColor[2] ?? 239) + ((bottomColor[2] ?? 239) - (topColor[2] ?? 239)) * t;
         for (let x = 0; x < W; x++) {
+          if (!exterior(x, y)) continue;
           const i = (y * W + x) * 4;
           const dr = (px[i] ?? 0) - er;
           const dg = (px[i + 1] ?? 0) - eg;
@@ -1655,7 +1673,7 @@ async function normalizeFrame(url: string): Promise<string> {
 }
 
 function useNormalizedViews(views: Views): Views {
-  const [normalized, setNormalized] = useState<Partial<Record<Angle, string>>>({});
+  const [normalized, setNormalized] = useState<Partial<Record<Angle, { url: string; result: string }>>>({});
   const urlsKey = ANGLES.map(({ angle }) => views[angle] ?? "").join("|");
   useEffect(() => {
     let cancelled = false;
@@ -1665,12 +1683,18 @@ function useNormalizedViews(views: Views): Views {
       let promise = normalizedCache.get(url);
       if (!promise) {
         promise = normalizeFrame(url).catch(() => url);
-        normalizedCache.set(url, promise);
+      }
+      normalizedCache.delete(url);
+      normalizedCache.set(url, promise);
+      while (normalizedCache.size > 36) {
+        const oldest = normalizedCache.keys().next().value;
+        if (oldest === undefined) break;
+        normalizedCache.delete(oldest);
       }
       void promise.then((result) => {
         if (!cancelled) {
           setNormalized((prev) =>
-            prev[angle] === result ? prev : { ...prev, [angle]: result },
+            prev[angle]?.url === url && prev[angle]?.result === result ? prev : { ...prev, [angle]: { url, result } },
           );
         }
       });
@@ -1682,7 +1706,8 @@ function useNormalizedViews(views: Views): Views {
   }, [urlsKey]);
   const out = { ...views };
   for (const { angle } of ANGLES) {
-    if (views[angle] && normalized[angle]) out[angle] = normalized[angle] ?? views[angle];
+    const frame = normalized[angle];
+    if (frame && frame.url === views[angle]) out[angle] = frame.result;
   }
   return out;
 }
@@ -1696,8 +1721,7 @@ function useNormalizedViews(views: Views): Views {
 // completion, liquid-glass floating chips, film grain over the stage.
 function Turntable({
   views: rawViews,
-  angle,
-  onAngle,
+  resetVersion,
   ghostWord,
   badge,
   heightLabel,
@@ -1706,8 +1730,7 @@ function Turntable({
   progress,
 }: {
   views: Views;
-  angle: number;
-  onAngle: (deg: number) => void;
+  resetVersion: number;
   ghostWord?: string;
   badge: string | null;
   heightLabel: string | null;
@@ -1715,6 +1738,7 @@ function Turntable({
   generating?: boolean;
   progress?: { done: number; total: number } | null;
 }) {
+  const [angle, onAngle] = useState(0);
   const views = useNormalizedViews(rawViews);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -1743,6 +1767,13 @@ function Turntable({
   const [enterKey, setEnterKey] = useState(0);
   const [exitSrc, setExitSrc] = useState<string | null>(null);
   const angleAnimRef = useRef(0);
+  useEffect(() => {
+    cancelAnimationFrame(angleAnimRef.current);
+    cancelAnimationFrame(momentumRef.current);
+    onAngle(0);
+    setZoom(1);
+    setPan({x: 0, y: 0});
+  }, [resetVersion]);
   const identityRef = useRef<string | null>(null);
   const lastSrcRef = useRef<string | null>(null);
   const wasGeneratingRef = useRef(false);
@@ -1837,6 +1868,7 @@ function Turntable({
   // 650ms transition instead of a jump.
   const animateAngleTo = (target: number, duration = 650) => {
     cancelAnimationFrame(angleAnimRef.current);
+    cancelAnimationFrame(momentumRef.current);
     const start = angleRef.current;
     const delta = ((target - start + 540) % 360) - 180;
     if (reducedMotion() || duration <= 0 || delta === 0) {
@@ -1920,6 +1952,7 @@ function Turntable({
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.target instanceof Element && e.target.closest("button")) return;
     cancelAnimationFrame(momentumRef.current);
     cancelAnimationFrame(angleAnimRef.current);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -2008,6 +2041,13 @@ function Turntable({
   };
 
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.type === "pointercancel") {
+      pointersRef.current.clear();
+      gestureRef.current = null;
+      lastTapRef.current = 0;
+      cancelAnimationFrame(momentumRef.current);
+      return;
+    }
     const wasTap = gestureRef.current && !gestureRef.current.moved && pointersRef.current.size === 1;
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size === 0) {
@@ -2080,6 +2120,7 @@ function Turntable({
     const el = stageRef.current;
     if (!el) return;
     const handler = (e: WheelEvent) => {
+      if (!e.ctrlKey && zoomRef.current === 1) return;
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       applyZoomRef.current(zoomRef.current * Math.exp(-e.deltaY * 0.0016), {
@@ -2109,7 +2150,8 @@ function Turntable({
         ref={stageRef}
         role="img"
         aria-label={`アバター全身（${nearest.label}付近 ${Math.round(normalized)}度、ドラッグで回転、ピンチでズーム）`}
-        className="relative aspect-[3/4] w-full cursor-grab touch-none select-none overflow-hidden bg-[var(--stage)] [container-type:inline-size] active:cursor-grabbing sm:rounded-[17px]"
+        className="relative aspect-[3/4] w-full cursor-grab select-none overflow-hidden bg-[var(--stage)] [container-type:inline-size] active:cursor-grabbing sm:rounded-[17px]"
+        style={{ touchAction: zoom > 1 ? "none" : "pan-y" }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endPointer}
@@ -2137,7 +2179,7 @@ function Turntable({
                     alt=""
                     draggable={false}
                     className="absolute inset-0 h-full w-full object-cover"
-                    style={{ opacity: 1 - frac, transform: `scaleX(${squeeze})` }}
+                    style={{ opacity: 1, transform: `scaleX(${squeeze})` }}
                   />
                   <img
                     src={views[frameB.angle] ?? undefined}
@@ -2507,6 +2549,7 @@ function AddItemButton({
 }) {
   const [preview, setPreview] = useState<string | null>(null);
   const [localError, setLocalError] = useState("");
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
   const create = useMutation({
     mutationFn: async (file: File) =>
       api.createItem({ image: await prepareImage(file), categoryHint }),
@@ -2695,10 +2738,12 @@ function SlotPicker({
 }
 
 function ProfileForm({
+  generating,
   profile,
   onChanged,
   onClose,
 }: {
+  generating: boolean;
   profile: Profile | null;
   onChanged: () => void;
   onClose?: () => void;
@@ -2707,6 +2752,7 @@ function ProfileForm({
   const [weight, setWeight] = useState(profile?.weightKg?.toString() ?? "");
   const [desc, setDesc] = useState(profile?.appearanceDesc ?? "");
   const [previews, setPreviews] = useState<string[]>([]);
+  useEffect(() => () => previews.forEach(url => URL.revokeObjectURL(url)), [previews]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const photos = profile?.photos ?? [];
@@ -2785,7 +2831,7 @@ function ProfileForm({
     uploadPhotos.mutate(files);
   };
 
-  const busy = uploadPhotos.isPending || save.isPending || generate.isPending;
+  const busy = generating || uploadPhotos.isPending || deletePhoto.isPending || save.isPending || generate.isPending;
 
   return (
     <div>
@@ -2826,15 +2872,15 @@ function ProfileForm({
         {photos.length + previews.length < 8 && (
           <label
             aria-label="写真を追加する（複数選択可）"
-            aria-disabled={uploadPhotos.isPending || undefined}
-            className={`flex aspect-square w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-[var(--dim)] ${uploadPhotos.isPending ? "pointer-events-none opacity-50" : ""}`}
+            aria-disabled={busy || undefined}
+            className={`flex aspect-square w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-[var(--dim)] ${busy ? "pointer-events-none opacity-50" : ""}`}
           >
             <input
               type="file"
               accept="image/*"
               multiple
               aria-label="自分の写真を選ぶ（複数選択可）"
-              disabled={uploadPhotos.isPending}
+              disabled={busy}
               className="sr-only"
               onChange={onPickPhotos}
             />
@@ -2903,7 +2949,7 @@ function ProfileForm({
       <button
         type="button"
         onClick={() => generate.mutate()}
-        disabled={busy || !desc.trim()}
+        disabled={busy || !desc.trim() || photos.length === 0}
         className="mt-6 flex w-full items-center justify-center gap-2 rounded-[var(--radius)] metal-dark py-4 font-semibold text-[var(--on-accent)] disabled:opacity-40"
       >
         {generate.isPending ? (
@@ -2977,8 +3023,9 @@ function ItemDetail({
 
   const search = useMutation({
     mutationFn: async () => {
-      await api.updateItem({ id: item.id, brand, name, sizeLabel: size, searchQuery });
-      return api.searchItemDimensions({ id: item.id, query: searchQuery.trim() || undefined });
+      const query = size !== item.sizeLabel && searchQuery === item.searchQuery ? "" : searchQuery.trim();
+      await api.updateItem({ id: item.id, brand, name, sizeLabel: size, searchQuery: query });
+      return api.searchItemDimensions({ id: item.id, query: query || undefined });
     },
     onSuccess: (data) => {
       setDimensions(data.item.dimensionsText);
@@ -3021,7 +3068,11 @@ function ItemDetail({
       searchQuery,
       dimensionSourceUrl,
       category,
-    });
+    }, { onSuccess: ({item: saved}) => {
+      setDimensions(saved.dimensionsText);
+      setDimensionSourceUrl(saved.dimensionSourceUrl);
+      setSearchQuery(saved.searchQuery);
+    }});
 
   return (
     <div>
