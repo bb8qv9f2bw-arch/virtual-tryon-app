@@ -1,0 +1,69 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797479597276,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797479597276,
+      "tag": "0002_profile_and_try_on_items",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797482452270,
+      "tag": "0003_dress_up_slots_photos_views_dimensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797487619384,
+      "tag": "0004_hairstyle_and_generation_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797504617740,
+      "tag": "0005_saved_avatar_skeleton_dimension_source",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797505821659,
+      "tag": "0006_turntable_12_directions",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797510026176,
+      "tag": "0007_face_lock_variations",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797524256905,
+      "tag": "0008_generation_integrity",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797529670881,
+      "tag": "0009_accessory_slots_bag_necklace_cap_eyewear",
+      "breakpoints": true
+    }
+  ]
+}
