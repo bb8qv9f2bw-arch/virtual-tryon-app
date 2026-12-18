@@ -210,3 +210,67 @@ test("accessory slots: selection, prompt, integrity and deletion",async()=>{
   expect(state.renders.some(r=>r.bagId===bag.id)).toBe(true);
   expect(state.renders.find(r=>r.id===third.render.id)!.current).toBe(false);
 });
+
+test("hairstyle reference photo: extract, face-lock apply, cache, rename, delete",async()=>{
+  const t=await setup();
+  const {ref,profile}=await t.run("createHairstyleRef",{image:image("celeb"),name:"テスト風"});
+  expect(ref.name).toBe("テスト風");
+  expect(profile.hairstyle).toBe("photo");
+  expect(profile.hairstyleRefId).toBe(ref.id);
+  let state=await t.state();
+  expect(state.hairstyleRefs).toHaveLength(1);
+  // Face-lock variation carries the reference photo after the saved avatar,
+  // with hair-only / keep-the-face wording.
+  const {variation,job}=await t.run("requestAvatarVariation");
+  expect(variation.hairstyle).toBe("photo");
+  expect(variation.hairstyleRefId).toBe(ref.id);
+  expect(variation.hairstyleRefName).toBe("テスト風");
+  const prompt=t.messages.at(-1)!;
+  expect(prompt).toContain("hairstyle reference photo of a DIFFERENT person");
+  expect(prompt).toContain("reproduce ONLY the hairstyle");
+  expect(prompt).toContain("髪型（長さ・分け目・束感・毛流れ・色味）のみを再現し");
+  expect(prompt).toContain("顔は保存済みアバターの顔を維持");
+  const frontSection=prompt.split("### angle: front")[1]!.split("###")[0]!;
+  const refKeys=frontSection.match(/参照画像キー.*: (.+)/)![1]!.split(", ");
+  expect(refKeys).toHaveLength(2);
+  expect(refKeys[1]).toContain("hairstyle-ref/");
+  await t.fill(job!.id,"P");
+  await t.run("confirmVariation",{variationId:variation.id});
+  state=await t.state();
+  expect(state.profile!.savedHairstyle).toBe("photo");
+  expect(state.profile!.savedHairstyleRefId).toBe(ref.id);
+  expect(state.profile!.savedHairstyleRefName).toBe("テスト風");
+  expect(Object.values(state.profile!.savedAvatarViews)).toEqual(angles.map(a=>"P"+a));
+  // Outfit generation on the saved avatar does not need the reference photo,
+  // but the render keeps the hairstyle label snapshot.
+  const render=await t.run("requestRenderGeneration",{selection:{...empty,topsId:t.item().id}});
+  expect(render.render.hairstyle).toBe("photo");
+  expect(render.render.hairstyleRefName).toBe("テスト風");
+  expect(t.messages.at(-1)).not.toContain("DIFFERENT person");
+  await t.run("cancelGenerationJob",{jobId:render.job.id});
+  // Rename propagates to snapshots.
+  await t.run("updateHairstyleRef",{id:ref.id,name:"改名風"});
+  state=await t.state();
+  expect(state.profile!.savedHairstyleRefName).toBe("改名風");
+  expect(state.renders[0]!.hairstyleRefName).toBe("改名風");
+  // Switching to a preset and back reuses the cached photo variation.
+  await t.run("updateProfile",{hairstyle:"short"});
+  const short=await t.run("requestAvatarVariation");
+  await t.fill(short.job!.id,"S");
+  await t.run("confirmVariation",{variationId:short.variation.id});
+  await t.run("updateProfile",{hairstyle:"photo",hairstyleRefId:ref.id});
+  const back=await t.run("requestAvatarVariation");
+  expect(back.cached).toBe(true);
+  expect(back.job).toBeNull();
+  await t.run("confirmVariation",{variationId:back.variation.id});
+  expect((await t.state()).profile!.savedHairstyle).toBe("photo");
+  // Deleting the reference keeps the saved avatar and its label; the current
+  // selection reverts because the saved hairstyle was that same reference.
+  await t.run("deleteHairstyleRef",{id:ref.id});
+  state=await t.state();
+  expect(state.hairstyleRefs).toHaveLength(0);
+  expect(state.profile!.savedHairstyle).toBe("photo");
+  expect(state.profile!.savedHairstyleRefName).toBe("改名風");
+  expect(state.profile!.hairstyle).toBe("keep");
+  expect(Object.values(state.profile!.savedAvatarViews)).toEqual(angles.map(a=>"P"+a));
+});

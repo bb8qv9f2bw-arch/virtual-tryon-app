@@ -22,6 +22,10 @@ export const profile = sqliteTable("profile", {
   // Selected hairstyle for generation ('keep' = as in the reference photos).
   hairstyle: text("hairstyle").notNull().default("keep"),
   hairstyleCustom: text("hairstyle_custom").notNull().default(""),
+  // Selected hairstyle reference photo (hairstyle = "photo"); the name is a
+  // snapshot so labels survive renaming/deleting the reference.
+  hairstyleRefId: integer("hairstyle_ref_id"),
+  hairstyleRefName: text("hairstyle_ref_name").notNull().default(""),
   // Body-frame customization for avatar generation: skeleton type plus
   // shoulder width / neck length / leg length adjustments (-3..3, 0 = neutral).
   skeletonType: text("skeleton_type", { enum: ["wave", "straight", "natural"] })
@@ -44,6 +48,8 @@ export const profile = sqliteTable("profile", {
   savedAvatarAt: integer("saved_avatar_at", { mode: "timestamp_ms" }),
   savedHairstyle: text("saved_hairstyle").notNull().default("keep"),
   savedHairstyleCustom: text("saved_hairstyle_custom").notNull().default(""),
+  savedHairstyleRefId: integer("saved_hairstyle_ref_id"),
+  savedHairstyleRefName: text("saved_hairstyle_ref_name").notNull().default(""),
   // Skeleton snapshot of the saved avatar (null on rows saved before this
   // existed; treated as the current profile settings).
   savedSkeletonType: text("saved_skeleton_type", { enum: ["wave", "straight", "natural"] }),
@@ -149,6 +155,8 @@ export const renders = sqliteTable("renders", {
   // Hairstyle this outfit was generated with, so changing hairstyle
   // correctly marks existing renders as a different combination.
   hairstyle: text("hairstyle").notNull().default("keep"),
+  hairstyleRefId: integer("hairstyle_ref_id"),
+  hairstyleRefName: text("hairstyle_ref_name").notNull().default(""),
   // savedAvatarAt of the locked avatar this render was generated from
   // (null = generated from reference photos). Re-saving the avatar makes
   // older renders a different combination.
@@ -202,6 +210,10 @@ export const avatarVariations = sqliteTable("avatar_variations", {
   settingsKey: text("settings_key").notNull().unique(),
   hairstyle: text("hairstyle").notNull().default("keep"),
   hairstyleCustom: text("hairstyle_custom").notNull().default(""),
+  // Selected hairstyle reference photo (hairstyle = "photo"); the name is a
+  // snapshot so labels survive renaming/deleting the reference.
+  hairstyleRefId: integer("hairstyle_ref_id"),
+  hairstyleRefName: text("hairstyle_ref_name").notNull().default(""),
   skeletonType: text("skeleton_type", { enum: ["wave", "straight", "natural"] })
     .notNull()
     .default("wave"),
@@ -209,6 +221,19 @@ export const avatarVariations = sqliteTable("avatar_variations", {
   neckLength: integer("neck_length").notNull().default(0),
   legLength: integer("leg_length").notNull().default(0),
   viewsJson: text("views_json").notNull().default("{}"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// A saved hairstyle reference photo (celebrity/model/etc. the user uploaded).
+// Only the hairstyle is extracted/applied; the person's face is never used.
+export const hairstyleRefs = sqliteTable("hairstyle_refs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().default(""),
+  blobKey: text("blob_key").notNull(),
+  // English hairstyle-only description extracted from the photo.
+  hairDesc: text("hair_desc").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

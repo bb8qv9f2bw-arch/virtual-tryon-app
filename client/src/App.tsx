@@ -68,6 +68,7 @@ type Angle =
   | "back" | "deg210" | "deg240" | "left" | "deg300" | "deg330";
 type Views = Profile["avatarViews"];
 type Job = State["jobs"][number];
+type HairstyleRef = State["hairstyleRefs"][number];
 
 type HairstyleId = NonNullable<Parameters<typeof api.updateProfile>[0]["hairstyle"]>;
 
@@ -83,6 +84,7 @@ const HAIRSTYLES: { id: HairstyleId; label: string }[] = [
   { id: "long", label: "ロング" },
   { id: "buzz", label: "バズカット" },
   { id: "custom", label: "カスタム" },
+  { id: "photo", label: "写真から髪型" },
 ];
 
 const SKELETONS: { id: Profile["skeletonType"]; label: string; desc: string }[] = [
@@ -91,7 +93,8 @@ const SKELETONS: { id: Profile["skeletonType"]; label: string; desc: string }[] 
   { id: "natural", label: "ナチュラル", desc: "骨感のあるフレーム・肩幅広め・関節が目立つ" },
 ];
 
-function hairstyleLabel(id: string): string {
+function hairstyleLabel(id: string, refName?: string | null): string {
+  if (id === "photo") return refName?.trim() || "写真の髪型";
   return HAIRSTYLES.find((h) => h.id === id)?.label ?? id;
 }
 
@@ -309,6 +312,7 @@ export function App() {
   const [sheet, setSheet] = useState<Slot | null>(null);
   const [detailId, setDetailId] = useState<number | null>(null);
   const [wardrobeTab, setWardrobeTab] = useState<"all" | Slot | "other">("all");
+  const [dressSubTab, setDressSubTab] = useState<"wardrobe" | "history">("wardrobe");
 
   const [dismissedJobId, setDismissedJobId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
@@ -384,12 +388,15 @@ export function App() {
   const outfitPartial = Boolean(matchedRender) && stageMissing.length > 0;
   const avatarPartial = avatarMissing.length > 0 && avatarMissing.length < 12;
   const variations = state.data?.variations ?? [];
+  const hairstyleRefs = state.data?.hairstyleRefs ?? [];
   const settingsChanged = Boolean(
     hasSavedAvatar &&
       profile &&
       (profile.hairstyle !== profile.savedHairstyle ||
         (profile.hairstyle === "custom" &&
           profile.hairstyleCustom.trim() !== profile.savedHairstyleCustom.trim()) ||
+        (profile.hairstyle === "photo" &&
+          profile.hairstyleRefId !== profile.savedHairstyleRefId) ||
         profile.skeletonType !== profile.savedSkeletonType ||
         profile.shoulderWidth !== profile.savedShoulderWidth ||
         profile.neckLength !== profile.savedNeckLength ||
@@ -402,6 +409,8 @@ export function App() {
           v.hairstyle === profile.hairstyle &&
           (profile.hairstyle !== "custom" ||
             v.hairstyleCustom.trim() === profile.hairstyleCustom.trim()) &&
+          v.hairstyleRefId ===
+            (profile.hairstyle === "photo" ? profile.hairstyleRefId : null) &&
           v.skeletonType === profile.skeletonType &&
           v.shoulderWidth === profile.shoulderWidth &&
           v.neckLength === profile.neckLength &&
@@ -414,7 +423,7 @@ export function App() {
     settingsChanged &&
     matchingVariation?.views.front &&
     dismissedPreviewKey !==
-      `${matchingVariation.id}-${profile?.hairstyle}-${profile?.skeletonType}-${profile?.shoulderWidth}-${profile?.neckLength}-${profile?.legLength}`
+      `${matchingVariation.id}-${profile?.hairstyle}-${profile?.hairstyleRefId}-${profile?.skeletonType}-${profile?.shoulderWidth}-${profile?.neckLength}-${profile?.legLength}`
       ? matchingVariation
       : null;
   const cachedVariations = variations.filter(
@@ -424,6 +433,8 @@ export function App() {
       !(
         v.hairstyle === profile.savedHairstyle &&
         (v.hairstyle !== "custom" || v.hairstyleCustom.trim() === profile.savedHairstyleCustom.trim()) &&
+        v.hairstyleRefId ===
+          (profile.savedHairstyle === "photo" ? profile.savedHairstyleRefId : null) &&
         v.skeletonType === profile.savedSkeletonType &&
         v.shoulderWidth === profile.savedShoulderWidth &&
         v.neckLength === profile.savedNeckLength &&
@@ -543,8 +554,21 @@ export function App() {
 
   const deleteRender = useMutation({
     mutationFn: (id: number) => api.deleteRender({ id }),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       setConfirmDeleteRender(null);
+      if (id === historyId) setHistoryId(null);
+      invalidate();
+    },
+    onError: (e) => setError(errText(e)),
+  });
+
+  const requestHistoryRegen = useMutation({
+    mutationFn: (sel: Selection) =>
+      api.requestRenderGeneration({ selection: sel, forceNew: true }),
+    onSuccess: () => {
+      setError("");
+      setHistoryId(null);
+      resetViewer((v) => v + 1);
       invalidate();
     },
     onError: (e) => setError(errText(e)),
@@ -713,7 +737,7 @@ export function App() {
                   アバター保存済み
                   <span className="font-normal text-[var(--dim)]">
                     {new Date(profile.savedAvatarAt).toLocaleDateString("ja-JP")}保存・髪型：
-                    {hairstyleLabel(profile.savedHairstyle)}
+                    {hairstyleLabel(profile.savedHairstyle, profile.savedHairstyleRefName)}
                   </span>
                 </p>
               )}
@@ -793,7 +817,7 @@ export function App() {
                   </div>
                   <div className="p-4">
                     <p className="font-semibold">
-                      {hairstyleLabel(previewVariation.hairstyle)}・
+                      {hairstyleLabel(previewVariation.hairstyle, previewVariation.hairstyleRefName)}・
                       {SKELETONS.find((sk) => sk.id === previewVariation.skeletonType)?.label ?? ""}
                       <span className="ml-2 text-sm font-normal text-[var(--dim)]">
                         {previewVariation.complete
@@ -835,7 +859,7 @@ export function App() {
                       onClick={() => {
                         if (variationJob) cancelJob.mutate(variationJob.id);
                         setDismissedPreviewKey(
-                          `${previewVariation.id}-${profile.hairstyle}-${profile.skeletonType}-${profile.shoulderWidth}-${profile.neckLength}-${profile.legLength}`,
+                          `${previewVariation.id}-${profile.hairstyle}-${profile.hairstyleRefId}-${profile.skeletonType}-${profile.shoulderWidth}-${profile.neckLength}-${profile.legLength}`,
                         );
                       }}
                       className="mt-1 w-full py-2 text-sm font-semibold text-[var(--dim)]"
@@ -864,7 +888,7 @@ export function App() {
                         className="metal flex items-center gap-1.5 rounded-full px-3.5 py-2 text-sm font-semibold text-[#1d1d1f] disabled:opacity-50 dark:text-[#f5f5f7]"
                       >
                         <RefreshCw size={14} aria-hidden />
-                        {hairstyleLabel(variation.hairstyle)}・
+                        {hairstyleLabel(variation.hairstyle, variation.hairstyleRefName)}・
                         {SKELETONS.find((sk) => sk.id === variation.skeletonType)?.label ?? ""}
                       </button>
                     ))}
@@ -977,7 +1001,25 @@ export function App() {
                     role="radio"
                     aria-checked={profile.hairstyle === id}
                     disabled={busy}
-                    onClick={() => updateProfilePatch.mutate({ hairstyle: id })}
+                    onClick={() => {
+                      if (id === "photo") {
+                        const ref = hairstyleRefs.find(
+                          (r) => r.id === profile.hairstyleRefId,
+                        ) ?? hairstyleRefs[0];
+                        if (ref) {
+                          updateProfilePatch.mutate({
+                            hairstyle: "photo",
+                            hairstyleRefId: ref.id,
+                          });
+                        } else {
+                          document
+                            .getElementById("hairstyle-photo")
+                            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        }
+                        return;
+                      }
+                      updateProfilePatch.mutate({ hairstyle: id });
+                    }}
                     className={`relative flex h-9 items-center rounded-full px-3.5 text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] disabled:opacity-50 ${
                       profile.hairstyle === id
                         ? "font-semibold text-white dark:text-neutral-900 [[data-glass-traveling]_&]:text-[var(--dim)]"
@@ -1008,6 +1050,12 @@ export function App() {
                   className="mt-2 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-base outline-none focus:border-[var(--link)]"
                 />
               )}
+              <HairstyleRefPicker
+                profile={profile}
+                refs={hairstyleRefs}
+                disabled={busy}
+                onChanged={invalidate}
+              />
             </div>
                   <div className="mt-8 border-t border-[var(--border)] pt-6">
                     <SkeletonControls
@@ -1087,6 +1135,30 @@ export function App() {
                         setSelection.mutate({outerId, topsId, bottomsId, shoesId, bagId, necklaceId, capId, eyewearId}, {onSuccess: () => setHistoryId(null)});
                       }}>この組み合わせを現在のアバターで試す</button>
                   )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2.5 font-semibold disabled:opacity-50"
+                      disabled={busy || requestHistoryRegen.isPending || !historyAvailable}
+                      onClick={() => {
+                        const {outerId, topsId, bottomsId, shoesId, bagId, necklaceId, capId, eyewearId} = history;
+                        requestHistoryRegen.mutate({outerId, topsId, bottomsId, shoesId, bagId, necklaceId, capId, eyewearId});
+                      }}
+                    >
+                      この組み合わせで再生成
+                    </button>
+                    {confirmDeleteRender === history.id ? (
+                      <>
+                        <button type="button" className="flex-1 rounded-xl bg-[var(--danger)] py-2.5 font-semibold text-white"
+                          onClick={() => deleteRender.mutate(history.id)}>削除する</button>
+                        <button type="button" className="flex-1 rounded-xl border border-[var(--border)] py-2.5 font-semibold"
+                          onClick={() => setConfirmDeleteRender(null)}>やめる</button>
+                      </>
+                    ) : (
+                      <button type="button" className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] py-2.5 font-semibold text-[var(--danger)]"
+                        onClick={() => setConfirmDeleteRender(history.id)}>この履歴を削除</button>
+                    )}
+                  </div>
                   <button type="button" className="w-full py-2" onClick={() => setHistoryId(null)}>現在のコーデに戻る</button>
                 </div>
               )}
@@ -1297,19 +1369,70 @@ export function App() {
             </section>
 
             <div className="mt-8 lg:mt-0">
-              {renders.length > 0 && (
-                <section aria-label="コーデ履歴">
+              <div
+                className="relative isolate grid grid-cols-2 gap-1 rounded-full bg-black/[0.05] p-1 dark:bg-white/[0.08]"
+                role="tablist"
+                aria-label="ワードローブとコーデ履歴の切り替え"
+                data-glass-host=""
+              >
+                <GlassLens value={dressSubTab} />
+                {([
+                  ["wardrobe", "ワードローブ", items.length],
+                  ["history", "コーデ履歴", renders.length],
+                ] as const).map(([value, label, count]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={dressSubTab === value}
+                    onClick={() => setDressSubTab(value)}
+                    className={`relative flex h-10 items-center justify-center gap-1.5 rounded-full text-sm outline-none select-none focus-visible:ring-2 focus-visible:ring-[#3291FF] ${
+                      dressSubTab === value
+                        ? "font-semibold text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400"
+                        : "font-medium text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
+                    }`}
+                  >
+                    {dressSubTab === value && (
+                      <span
+                        aria-hidden
+                        data-glass-highlight=""
+                        className="absolute inset-0 rounded-full bg-white [[data-glass-moving]_&]:opacity-0 dark:bg-neutral-700"
+                      />
+                    )}
+                    <span className="relative z-20 flex items-center gap-1.5">
+                      {label}
+                      <span className="rounded-full bg-black/[0.07] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums dark:bg-white/[0.12]">
+                        {count}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {dressSubTab === "history" ? (
+                <section aria-label="コーデ履歴" className="mt-5">
                   <div className="flex items-baseline justify-between">
                     <h2 className="text-xl font-semibold tracking-[-0.01em]">コーデ履歴</h2>
                     <p className="text-sm tabular-nums text-[var(--dim)]">
                       {renders.length} OUTFITS
                     </p>
                   </div>
+                  {renders.length === 0 ? (
+                    <div className="mt-6 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-5 py-10 text-center">
+                      <p className="font-semibold">まだコーデ履歴がないよ</p>
+                      <p className="mx-auto mt-1 max-w-xs text-sm leading-relaxed text-[var(--dim)]">
+                        服を選んで「このコーデで全身生成」すると、ここに履歴がたまっていくよ。タップすると12方向で見返せるよ。
+                      </p>
+                    </div>
+                  ) : (
                   <ul className="mt-4 grid grid-cols-3 gap-x-3 gap-y-4 sm:grid-cols-4">
                     {renders.map((render, renderIndex) => {
                       const thumb = render.views.front ?? render.views.right ??
                         render.views.back ?? render.views.left;
                       const active = render.id === (history ?? matchedRender)?.id;
+                      const itemNames = SLOTS
+                        .map(({ key }) => items.find((i) => i.id === render[key])?.name)
+                        .filter(Boolean)
+                        .join(" / ");
                       return (
                         <li
                           key={render.id}
@@ -1321,10 +1444,16 @@ export function App() {
                             onClick={() => {
                               setHistoryId(render.id);
                               resetViewer(v => v + 1);
+                              window.scrollTo({
+                                top: 0,
+                                behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+                                  ? "auto"
+                                  : "smooth",
+                              });
                             }}
                             aria-label={`コーデを読み込む（${new Date(render.createdAt).toLocaleDateString("ja-JP")}生成）`}
                             aria-pressed={active}
-                            className={`block w-full overflow-hidden rounded-[var(--radius)] border-2 bg-[var(--surface-alt)] ${
+                            className={`relative block w-full overflow-hidden rounded-[var(--radius)] border-2 bg-[var(--surface-alt)] ${
                               active ? "border-[var(--text)]" : "border-transparent"
                             }`}
                           >
@@ -1335,12 +1464,16 @@ export function App() {
                                 未生成
                               </span>
                             )}
+                            <span className="absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-[8px] bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white">
+                              {hairstyleLabel(render.hairstyle, render.hairstyleRefName)}
+                            </span>
                           </button>
-                          <span className="absolute bottom-1.5 left-1.5 rounded-[8px] bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white">
-                            {hairstyleLabel(render.hairstyle)}
+                          <span className="mt-1.5 block truncate text-xs tabular-nums text-[var(--dim)]">
+                            {new Date(render.createdAt).toLocaleDateString("ja-JP")}
+                            {itemNames ? ` · ${itemNames}` : ""}
                           </span>
                           {confirmDeleteRender === render.id ? (
-                            <span className="absolute inset-x-1 bottom-1 flex gap-1">
+                            <span className="absolute inset-x-1 top-1 flex gap-1">
                               <button
                                 type="button"
                                 onClick={() => deleteRender.mutate(render.id)}
@@ -1370,10 +1503,10 @@ export function App() {
                       );
                     })}
                   </ul>
+                  )}
                 </section>
-              )}
-
-              <section aria-label="ワードローブ" className={renders.length > 0 ? "mt-8" : ""}>
+              ) : (
+              <section aria-label="ワードローブ" className="mt-5">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="text-xl font-semibold tracking-[-0.01em]">ワードローブ</h2>
                   <AddItemButton
@@ -1478,6 +1611,7 @@ export function App() {
                   </ul>
                 )}
               </section>
+              )}
             </div>
           </div>
         )}
@@ -2727,6 +2861,258 @@ function AddItemButton({
         </span>
       )}
     </span>
+  );
+}
+
+// Hairstyle from a reference photo: upload a celebrity/model photo, name it
+// (e.g. "○○風"), tap to apply. Only the hairstyle is extracted/applied —
+// the face stays the saved avatar's (face-lock variation flow).
+function HairstyleRefPicker({
+  profile,
+  refs,
+  disabled,
+  onChanged,
+}: {
+  profile: Profile;
+  refs: HairstyleRef[];
+  disabled: boolean;
+  onChanged: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const [localError, setLocalError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+
+  const selected =
+    profile.hairstyle === "photo"
+      ? (refs.find((r) => r.id === profile.hairstyleRefId) ?? null)
+      : null;
+  const missingSelected =
+    profile.hairstyle === "photo" && profile.hairstyleRefId !== null && !selected;
+
+  const create = useMutation({
+    mutationFn: async (file: File) =>
+      api.createHairstyleRef({
+        image: await prepareImage(file),
+        name: name.trim() || undefined,
+      }),
+    onSuccess: () => {
+      setPreview(null);
+      setName("");
+      setLocalError("");
+      onChanged();
+    },
+    onError: (e) => {
+      setPreview(null);
+      setLocalError(errText(e));
+    },
+  });
+  const select = useMutation({
+    mutationFn: (id: number) =>
+      api.updateProfile({ hairstyle: "photo", hairstyleRefId: id }),
+    onSuccess: () => {
+      setLocalError("");
+      onChanged();
+    },
+    onError: (e) => setLocalError(errText(e)),
+  });
+  const rename = useMutation({
+    mutationFn: (args: { id: number; name: string }) => api.updateHairstyleRef(args),
+    onSuccess: () => {
+      setLocalError("");
+      onChanged();
+    },
+    onError: (e) => setLocalError(errText(e)),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteHairstyleRef({ id }),
+    onSuccess: () => {
+      setConfirmDelete(null);
+      setLocalError("");
+      onChanged();
+    },
+    onError: (e) => setLocalError(errText(e)),
+  });
+  const busy = disabled || create.isPending || select.isPending || remove.isPending;
+
+  const onPick = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setLocalError("");
+    setPreview(URL.createObjectURL(file));
+    create.mutate(file);
+  };
+
+  return (
+    <div id="hairstyle-photo" className="mt-5 border-t border-[var(--border)] pt-4">
+      <p className="flex items-baseline gap-2 text-sm font-semibold">
+        写真から髪型
+        <span className="text-xs font-normal text-[var(--dim)]">
+          芸能人・モデルの写真を貼ると、髪型だけ真似するよ（顔は自分のまま）
+        </span>
+      </p>
+      {missingSelected && (
+        <p role="alert" className="mt-2 text-sm font-semibold text-[var(--danger)]">
+          選択中の参考写真が削除されてるよ。別の写真を選んでね
+        </p>
+      )}
+      <div className="mt-3 flex gap-2">
+        <input
+          aria-label="髪型参考写真の名前（例：○○風）"
+          {...FIELDS.createHairstyleRef.name}
+          placeholder="名前（例：○○風）空なら自動"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          disabled={busy}
+          className="min-w-0 flex-1 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-base outline-none focus:border-[var(--link)]"
+        />
+      </div>
+      <ul className="mt-3 grid grid-cols-4 gap-2">
+        {refs.map((ref) => {
+          const isSelected = selected?.id === ref.id;
+          const isSaved =
+            profile.savedHairstyle === "photo" &&
+            profile.savedHairstyleRefId === ref.id;
+          return (
+            <li key={ref.id} className="relative">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => select.mutate(ref.id)}
+                aria-pressed={isSelected}
+                aria-label={`${ref.name}の髪型を適用する`}
+                className={`block w-full overflow-hidden rounded-[var(--radius)] border-2 text-left disabled:opacity-50 ${
+                  isSelected ? "border-[var(--text)]" : "border-transparent"
+                }`}
+              >
+                <span className="relative block bg-[var(--surface-alt)]">
+                  <img
+                    src={ref.url}
+                    alt={`${ref.name}の参考写真`}
+                    className="aspect-square w-full object-cover object-top"
+                    loading="lazy"
+                  />
+                  {(isSelected || isSaved) && (
+                    <span className="absolute bottom-1 left-1 rounded-[6px] metal-dark px-1.5 py-0.5 text-[10px] font-semibold text-[var(--on-accent)]">
+                      {isSelected && isSaved
+                        ? "適用中"
+                        : isSelected
+                          ? "選択中"
+                          : "保存アバター"}
+                    </span>
+                  )}
+                </span>
+                <span className="block truncate bg-[var(--surface)] px-1.5 py-1 text-xs font-semibold">
+                  {ref.name}
+                </span>
+              </button>
+              {confirmDelete === ref.id ? (
+                <span className="absolute inset-x-1 top-1 flex gap-1">
+                  <button
+                    type="button"
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(ref.id)}
+                    className="flex-1 rounded-[8px] bg-[var(--danger)] py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                  >
+                    削除する
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(null)}
+                    className="flex-1 rounded-[8px] bg-black/70 py-1 text-[11px] font-semibold text-white"
+                  >
+                    やめる
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`${ref.name}の参考写真を削除`}
+                  disabled={busy}
+                  onClick={() => setConfirmDelete(ref.id)}
+                  className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white disabled:opacity-50"
+                >
+                  <Trash2 size={12} aria-hidden />
+                </button>
+              )}
+            </li>
+          );
+        })}
+        {preview && (
+          <li className="relative">
+            <img
+              src={preview}
+              alt="解析中の髪型参考写真"
+              className="aspect-square w-full rounded-[var(--radius)] object-cover opacity-60"
+            />
+            <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-white">
+              <Loader2 size={20} className="animate-spin drop-shadow" aria-hidden />
+              <span className="text-[11px] font-semibold drop-shadow">髪型を解析中…</span>
+            </span>
+          </li>
+        )}
+        <li>
+          <label
+            aria-label="髪型の参考写真を追加する"
+            aria-disabled={busy || undefined}
+            className={`flex aspect-square w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-[var(--dim)] ${busy ? "pointer-events-none opacity-50" : ""}`}
+          >
+            <input
+              type="file"
+              accept="image/*"
+              aria-label="髪型の参考写真を選ぶ"
+              disabled={busy}
+              className="sr-only"
+              onChange={onPick}
+            />
+            <ImagePlus size={22} aria-hidden />
+            <span className="px-1 text-center text-[11px] font-semibold leading-tight">
+              写真を追加
+            </span>
+          </label>
+        </li>
+      </ul>
+      {localError && (
+        <p role="alert" className="mt-2 text-sm font-semibold text-[var(--danger)]">
+          {localError}
+        </p>
+      )}
+      {selected && (
+        <div className="mt-3">
+          <label
+            htmlFor="hairstyle-ref-name"
+            className="mb-1.5 block text-sm font-semibold"
+          >
+            選択中の名前
+          </label>
+          <input
+            id="hairstyle-ref-name"
+            key={`${selected.id}-${selected.name}`}
+            aria-label="選択中の髪型参考写真の名前"
+            {...FIELDS.updateHairstyleRef.name}
+            defaultValue={selected.name}
+            disabled={busy || rename.isPending}
+            onBlur={(e) => {
+              const next = e.target.value.trim();
+              if (next && next !== selected.name) {
+                rename.mutate({ id: selected.id, name: next });
+              }
+            }}
+            className="w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-base outline-none focus:border-[var(--link)]"
+          />
+          {selected.hairDesc && (
+            <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-[var(--dim)]">
+              読み取った髪型：{selected.hairDesc}
+            </p>
+          )}
+          <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
+            参考写真からは長さ・分け目・束感・毛流れ・色味だけを再現するよ。その人の顔や体は持ち込まず、顔は保存アバターのまま変換するよ。
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 

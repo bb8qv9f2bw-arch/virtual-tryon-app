@@ -93,6 +93,7 @@ const hairstyleEnum = z.enum([
   "long",
   "buzz",
   "custom",
+  "photo",
 ]);
 type Hairstyle = z.infer<typeof hairstyleEnum>;
 
@@ -119,6 +120,8 @@ const HAIRSTYLE_TEXT: Record<Hairstyle, string> = {
   buzz:
     "change the hairstyle to a buzz cut: very short uniform cropped hair all over, clean hairline, natural black hair",
   custom: "",
+  photo:
+    "change the hairstyle to exactly match the hairstyle in the hairstyle reference photo: same hair length, parting, fringe, side and back shape, texture, volume, hair flow and hair color, adapted naturally to this person's head shape and to the viewing angle",
 };
 
 const skeletonEnum = z.enum(["wave", "straight", "natural"]);
@@ -156,7 +159,13 @@ function skeletonFragment(profile: ProfileRow): string {
   return parts.join(", ");
 }
 
-function hairstyleFragment(hairstyle: string, custom: string): string {
+function hairstyleFragment(hairstyle: string, custom: string, hairDesc = ""): string {
+  if (hairstyle === "photo") {
+    const desc = hairDesc.trim();
+    return desc
+      ? `${HAIRSTYLE_TEXT.photo}. Hairstyle details extracted from the reference photo: ${desc}`
+      : HAIRSTYLE_TEXT.photo;
+  }
   if (hairstyle === "custom") {
     const text = custom.trim();
     return text
@@ -177,6 +186,8 @@ const profileOut = z.object({
   avatarViews: viewsOut,
   hairstyle: z.string(),
   hairstyleCustom: z.string(),
+  hairstyleRefId: z.number().nullable(),
+  hairstyleRefName: z.string(),
   skeletonType: skeletonEnum,
   shoulderWidth: z.number(),
   neckLength: z.number(),
@@ -185,6 +196,8 @@ const profileOut = z.object({
   savedAvatarAt: z.string().nullable(),
   savedHairstyle: z.string(),
   savedHairstyleCustom: z.string(),
+  savedHairstyleRefId: z.number().nullable(),
+  savedHairstyleRefName: z.string(),
   savedSkeletonType: skeletonEnum,
   savedShoulderWidth: z.number(),
   savedNeckLength: z.number(),
@@ -206,10 +219,20 @@ const jobOut = z.object({
   createdAt: z.string(),
 });
 
+const hairstyleRefOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  url: z.string(),
+  hairDesc: z.string(),
+  createdAt: z.string(),
+});
+
 const variationOut = z.object({
   id: z.number(),
   hairstyle: z.string(),
   hairstyleCustom: z.string(),
+  hairstyleRefId: z.number().nullable(),
+  hairstyleRefName: z.string(),
   skeletonType: skeletonEnum,
   shoulderWidth: z.number(),
   neckLength: z.number(),
@@ -254,6 +277,8 @@ const renderOut = z.object({
   eyewearId: z.number().nullable(),
   views: viewsOut,
   hairstyle: z.string(),
+  hairstyleRefId: z.number().nullable(),
+  hairstyleRefName: z.string(),
   baseAvatarSavedAt: z.string().nullable(),
   createdAt: z.string(),
 });
@@ -262,6 +287,7 @@ type ProfileRow = typeof schema.profile.$inferSelect;
 type ItemRow = typeof schema.items.$inferSelect;
 type RenderRow = typeof schema.renders.$inferSelect;
 type VariationRow = typeof schema.avatarVariations.$inferSelect;
+type HairstyleRefRow = typeof schema.hairstyleRefs.$inferSelect;
 type Selection = z.infer<typeof selectionOut>;
 
 async function blobUrl(ctx: Ctx, key: string | null): Promise<string | null> {
@@ -381,6 +407,8 @@ async function profileToOut(ctx: Ctx, row: ProfileRow | undefined) {
     avatarViews: await viewsToOut(ctx, avatarViewKeys(row)),
     hairstyle: row.hairstyle,
     hairstyleCustom: row.hairstyleCustom,
+    hairstyleRefId: row.hairstyleRefId,
+    hairstyleRefName: row.hairstyleRefName,
     skeletonType: skeletonEnum.safeParse(row.skeletonType).success
       ? (row.skeletonType as SkeletonType)
       : "wave",
@@ -391,6 +419,8 @@ async function profileToOut(ctx: Ctx, row: ProfileRow | undefined) {
     savedAvatarAt: row.savedAvatarAt?.toISOString() ?? null,
     savedHairstyle: row.savedHairstyle,
     savedHairstyleCustom: row.savedHairstyleCustom,
+    savedHairstyleRefId: row.savedHairstyleRefId,
+    savedHairstyleRefName: row.savedHairstyleRefName,
     // Rows saved before the skeleton snapshot existed fall back to the
     // current profile settings (what the saved avatar was made with).
     savedSkeletonType: skeletonEnum.safeParse(row.savedSkeletonType).success
@@ -529,6 +559,8 @@ async function renderToOut(ctx: Ctx, row: RenderRow, current = true) {
     eyewearId: row.eyewearId,
     views: await viewsToOut(ctx, renderViewKeys(row)),
     hairstyle: row.hairstyle,
+    hairstyleRefId: row.hairstyleRefId,
+    hairstyleRefName: row.hairstyleRefName,
     baseAvatarSavedAt: row.baseAvatarSavedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };
@@ -745,6 +777,7 @@ function studioPrompt(
   hairstyle: string,
   base: BaseReference,
   garmentReferenceCount: number,
+  hairRef: { position: number; desc: string } | null = null,
 ): string {
   const deg = ANGLE_DEG[angle];
   const keepPerson =
@@ -776,18 +809,22 @@ function studioPrompt(
         ? `The first ${base.count} reference image(s) are photos of the exact same person who must appear in the generated image. Preserve this person's face identity precisely: same face shape, eyes, eyebrows, nose, lips, jawline, ears, skin tone and age, so they are unmistakably the same individual. Do not beautify, slim the face, or turn them into a different model. `
         : "";
   }
+  const hairRefText = hairRef
+    ? `Reference image ${hairRef.position} is a hairstyle reference photo of a DIFFERENT person (for example a celebrity or model). From that reference image, reproduce ONLY the hairstyle: hair length, parting, fringe/bangs, side and back shape, texture, volume, hair flow and hair color. Do NOT copy that person's face, facial features, skin tone, body, clothing, pose or background in any way; the face must remain exactly the face from the identity reference image(s) above (the saved avatar / the user's own photos), unmistakably the same individual. Adapt the hairstyle naturally to this person's head shape, and show the sides and back of that same hairstyle consistently in side and back views. `
+    : "";
   const garmentRefs =
     garmentReferenceCount > 0
-      ? `The remaining ${garmentReferenceCount} reference image(s) are product photos/screenshots of the exact garments and accessories to wear or carry; reproduce each item faithfully (color, pattern, silhouette, scale, details, and for a bag its handles/strap and how it is carried, for a cap its brim and panels, for eyewear its frame and lens shape, for a necklace its chain and pendant) and ignore any shop UI, text overlays, backgrounds or other models in them. `
+      ? `The ${hairRef ? "remaining " : ""}${garmentReferenceCount} reference image(s)${hairRef ? " after the hairstyle reference" : ""} are product photos/screenshots of the exact garments and accessories to wear or carry; reproduce each item faithfully (color, pattern, silhouette, scale, details, and for a bag its handles/strap and how it is carried, for a cap its brim and panels, for eyewear its frame and lens shape, for a necklace its chain and pendant) and ignore any shop UI, text overlays, backgrounds or other models in them. `
       : "";
   const hairstyleText =
     base.kind === "photos" || base.kind === "variation"
-      ? hairstyleFragment(hairstyle, profile.hairstyleCustom)
+      ? hairstyleFragment(hairstyle, profile.hairstyleCustom, hairRef?.desc ?? "")
       : "keep the exact same hairstyle, hair length, parting and hair color as in the saved avatar reference image";
   return (
     `Photorealistic full-body fashion photograph, sharp focus, editorial lookbook style, one frame of a 12-direction turntable (30-degree steps) of the same person in the same outfit, nothing cropped, no text, no watermark. ` +
     FRAMING_SPEC +
     identity +
+    hairRefText +
     garmentRefs +
     `The person: ${personFragment(base.kind === "photos" || base.kind === "variation" ? profile : { ...profile, ...savedSettings(profile) })}${base.kind === "variation" ? " (ignore any hairstyle mentioned in that description; the hairstyle below replaces it)" : ""}, ${angleFragment(angle)}. ` +
     `Hairstyle: ${hairstyleText}. ` +
@@ -876,6 +913,27 @@ async function launchTask(
     .map((slot) => equipped[slot])
     .filter((item): item is ItemRow => Boolean(item));
   const garmentKeys = garmentItems.map((item) => item.sourceBlobKey);
+  // Hairstyle reference photo: needed when the target hairstyle comes from a
+  // reference photo and the base does not already carry it (face-lock
+  // variation, avatar generation, or outfit/try-on from the user's photos).
+  // Outfits on the saved avatar already have the hairstyle baked in.
+  const needsHairRef =
+    profile.hairstyle === "photo" && (isVariation || !useSavedBase);
+  let hairRef: HairstyleRefRow | null = null;
+  if (needsHairRef) {
+    if (!profile.hairstyleRefId) {
+      throw new Error("髪型の参考写真が選ばれてないよ。アバターカスタムで写真を選んでね");
+    }
+    hairRef =
+      (await db
+        .select()
+        .from(schema.hairstyleRefs)
+        .where(eq(schema.hairstyleRefs.id, profile.hairstyleRefId))
+        .get()) ?? null;
+    if (!hairRef) {
+      throw new Error("髪型の参考写真が削除されてるよ。別の写真を選んでね");
+    }
+  }
 
   const plans = angles.map((angle) => {
     let baseKeys: string[];
@@ -912,15 +970,22 @@ async function launchTask(
     return {
       angle,
       label: ANGLE_LABEL[angle],
-      referenceKeys: [...baseKeys, ...garmentKeys],
-      prompt: studioPrompt(profile, equipped, angle, job.hairstyle, base, garmentItems.length),
+      referenceKeys: [
+        ...baseKeys,
+        ...(hairRef ? [hairRef.blobKey] : []),
+        ...garmentKeys,
+      ],
+      prompt: studioPrompt(
+        profile, equipped, angle, job.hairstyle, base, garmentItems.length,
+        hairRef ? { position: baseKeys.length + 1, desc: hairRef.hairDesc } : null,
+      ),
     };
   });
 
   const allKeys = [...new Set(plans.flatMap((plan) => plan.referenceKeys))];
   const intro =
     job.kind === "variation"
-      ? `顔ロック変換です。保存済みアバター（黒T・黒デニム）の各方向を土台に、顔・同一人物は完全維持したまま髪型と体型（骨格）だけを変更してください。顔をゼロから生成し直すのは禁止です。正面（front）を最初に生成・保存し、残りは書かれた順に1枚ずつ変換・保存してください。`
+      ? `顔ロック変換です。保存済みアバター（黒T・黒デニム）の各方向を土台に、顔・同一人物は完全維持したまま髪型と体型（骨格）だけを変更してください。顔をゼロから生成し直すのは禁止です。正面（front）を最初に生成・保存し、残りは書かれた順に1枚ずつ変換・保存してください。${hairRef ? "髪型の参考写真（芸能人・モデル等）も渡しますが、その写真からは髪型（長さ・分け目・束感・毛流れ・色味）のみを再現し、その人物の顔・体・服装は一切持ち込まないでください。顔は保存済みアバターの顔を維持してください。" : ""}`
       : job.kind === "saved-avatar"
       ? `保存済みアバター（黒T・黒デニム）の既存方向を土台の参照画像として、不足している方向だけを追加生成する方式です。既存方向は作り直さず、顔・髪型・体型・服装（黒T・黒デニム・黒シューズ）を同一に保ってください。文章だけの生成は禁止です。`
       : useSavedBase
@@ -937,7 +1002,7 @@ async function launchTask(
     `ファイルが特定できない場合は、推測で生成せず failGenerationJob アクション（jobId: ${job.id}, error: 理由）で失敗を報告して終了してください。`,
     ``,
     `## 生成（${plans.length}枚、1枚ずつ順番に）`,
-    `各方向について media.image_gen を1回呼び、images にはその方向のセクションに書かれた参照画像キーを、書かれた順番どおり全部渡してください（土台／顔写真が先、服の商品画像が後）。prompt は下記の英文をそのまま使ってください（縦長ポートレート）。生成できたら即座に artifact.invoke_action で slug "${ctx.slug}" の saveGeneratedView を呼び、args は {"jobId": ${job.id}, "angle": "<方向>", "image": {"$file": "<生成画像ファイルのパス>"}} として保存してください。保存してから次の方向へ進んでください。`,
+    `各方向について media.image_gen を1回呼び、images にはその方向のセクションに書かれた参照画像キーを、書かれた順番どおり全部渡してください（土台／顔写真が先、髪型の参考写真があればその次、服の商品画像が後）。prompt は下記の英文をそのまま使ってください（縦長ポートレート）。生成できたら即座に artifact.invoke_action で slug "${ctx.slug}" の saveGeneratedView を呼び、args は {"jobId": ${job.id}, "angle": "<方向>", "image": {"$file": "<生成画像ファイルのパス>"}} として保存してください。保存してから次の方向へ進んでください。`,
     ...plans.flatMap((plan) => [
       ``,
       `### angle: ${plan.angle}（${plan.label}）`,
@@ -948,7 +1013,7 @@ async function launchTask(
     ``,
     `## 注意`,
     job.kind === "variation"
-      ? `- 顔の同一性が最優先です。変更してよいのは髪型と体型（骨格）だけで、別人化・美化・顔痩せはNG。服装は黒T・黒デニム・黒シューズのまま。`
+      ? `- 顔の同一性が最優先です。変更してよいのは髪型と体型（骨格）だけで、別人化・美化・顔痩せはNG。服装は黒T・黒デニム・黒シューズのまま。${hairRef ? "髪型の参考写真の人物の顔・体は絶対に持ち込まず、髪型だけを再現してください。" : ""}`
       : useSavedBase || job.kind === "saved-avatar"
         ? `- 保存済みアバターの顔・髪型・体型・ポーズ・画角をそのまま保ってください。別人化・美化・顔痩せはNG。`
       : `- 顔の同一性が最優先です。別人・美化・顔痩せはNG。`,
@@ -1007,7 +1072,10 @@ async function requirePhotos(db: Db, profile: ProfileRow, kind: JobRow["kind"]) 
 }
 
 const settingsSchema = z.object({
-  hairstyle: z.string(), hairstyleCustom: z.string(), skeletonType: skeletonEnum,
+  hairstyle: z.string(), hairstyleCustom: z.string(),
+  hairstyleRefId: z.number().nullable().default(null),
+  hairstyleRefName: z.string().default(""),
+  skeletonType: skeletonEnum,
   shoulderWidth: z.number(), neckLength: z.number(), legLength: z.number(),
 });
 const planSchema = z.object({
@@ -1295,6 +1363,8 @@ function renderViewUpdate(
 type AvatarSettings = {
   hairstyle: string;
   hairstyleCustom: string;
+  hairstyleRefId: number | null;
+  hairstyleRefName: string;
   skeletonType: SkeletonType;
   shoulderWidth: number;
   neckLength: number;
@@ -1306,6 +1376,8 @@ function currentSettings(profile: ProfileRow): AvatarSettings {
   return {
     hairstyle: profile.hairstyle,
     hairstyleCustom: profile.hairstyle === "custom" ? profile.hairstyleCustom.trim() : "",
+    hairstyleRefId: profile.hairstyle === "photo" ? profile.hairstyleRefId : null,
+    hairstyleRefName: profile.hairstyle === "photo" ? profile.hairstyleRefName : "",
     skeletonType: parsed.success ? parsed.data : "wave",
     shoulderWidth: profile.shoulderWidth,
     neckLength: profile.neckLength,
@@ -1320,6 +1392,10 @@ function savedSettings(profile: ProfileRow): AvatarSettings {
     hairstyle: profile.savedHairstyle,
     hairstyleCustom:
       profile.savedHairstyle === "custom" ? profile.savedHairstyleCustom.trim() : "",
+    hairstyleRefId:
+      profile.savedHairstyle === "photo" ? profile.savedHairstyleRefId : null,
+    hairstyleRefName:
+      profile.savedHairstyle === "photo" ? profile.savedHairstyleRefName : "",
     skeletonType: parsed.success ? parsed.data : current.skeletonType,
     shoulderWidth: profile.savedShoulderWidth ?? profile.shoulderWidth,
     neckLength: profile.savedNeckLength ?? profile.neckLength,
@@ -1328,7 +1404,7 @@ function savedSettings(profile: ProfileRow): AvatarSettings {
 }
 
 function settingsKey(settings: AvatarSettings): string {
-  return [
+  const base = [
     settings.hairstyle,
     settings.hairstyleCustom,
     settings.skeletonType,
@@ -1336,6 +1412,9 @@ function settingsKey(settings: AvatarSettings): string {
     settings.neckLength,
     settings.legLength,
   ].join("|");
+  // Only photo hairstyles carry the extra segment, so cache keys of
+  // pre-existing variations stay valid.
+  return settings.hairstyleRefId ? `${base}|photo:${settings.hairstyleRefId}` : base;
 }
 
 function variationViewKeys(row: VariationRow): ViewKeys { return parseViews(row.viewsJson); }
@@ -1358,12 +1437,24 @@ function parseViews(json: string): ViewKeys {
   return keys;
 }
 
+async function hairstyleRefToOut(ctx: Ctx, row: HairstyleRefRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    url: (await blobUrl(ctx, row.blobKey)) ?? "",
+    hairDesc: row.hairDesc,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 async function variationToOut(ctx: Ctx, row: VariationRow) {
   const keys = variationViewKeys(row);
   return {
     id: row.id,
     hairstyle: row.hairstyle,
     hairstyleCustom: row.hairstyleCustom,
+    hairstyleRefId: row.hairstyleRefId,
+    hairstyleRefName: row.hairstyleRefName,
     skeletonType: skeletonEnum.safeParse(row.skeletonType).success
       ? (row.skeletonType as SkeletonType)
       : "wave",
@@ -1412,6 +1503,8 @@ async function snapshotSavedAsVariation(db: Db, profile: ProfileRow) {
       baseId: profile.baseId, settingsKey: cacheKey(profile, settings),
       hairstyle: settings.hairstyle,
       hairstyleCustom: settings.hairstyleCustom,
+      hairstyleRefId: settings.hairstyleRefId,
+      hairstyleRefName: settings.hairstyleRefName,
       skeletonType: settings.skeletonType,
       shoulderWidth: settings.shoulderWidth,
       neckLength: settings.neckLength,
@@ -1438,6 +1531,8 @@ async function applyVariationToSaved(db: Db, profile: ProfileRow, variation: Var
   const update: Partial<ProfileRow> = {
     hairstyle: variation.hairstyle,
     hairstyleCustom: variation.hairstyleCustom,
+    hairstyleRefId: variation.hairstyleRefId,
+    hairstyleRefName: variation.hairstyleRefName,
     skeletonType: variation.skeletonType,
     shoulderWidth: variation.shoulderWidth,
     neckLength: variation.neckLength,
@@ -1446,6 +1541,8 @@ async function applyVariationToSaved(db: Db, profile: ProfileRow, variation: Var
     avatarSettingsJson: JSON.stringify(settingsSchema.parse(variation)),
     savedHairstyle: variation.hairstyle,
     savedHairstyleCustom: variation.hairstyleCustom,
+    savedHairstyleRefId: variation.hairstyleRefId,
+    savedHairstyleRefName: variation.hairstyleRefName,
     savedSkeletonType: variation.skeletonType,
     savedShoulderWidth: variation.shoulderWidth,
     savedNeckLength: variation.neckLength,
@@ -1602,17 +1699,19 @@ export const Actions = {
       renders: z.array(renderOut),
       jobs: z.array(jobOut),
       variations: z.array(variationOut),
+      hairstyleRefs: z.array(hairstyleRefOut),
     }),
     async handler(ctx) {
       const db = database(ctx);
       await reconcileJobs(ctx);
-      const [profileRow, itemRows, stateRows, renderRows, jobRows, variationRows] = await Promise.all([
+      const [profileRow, itemRows, stateRows, renderRows, jobRows, variationRows, hairstyleRefRows] = await Promise.all([
         loadProfile(ctx),
         db.select().from(schema.items).orderBy(desc(schema.items.id)),
         db.select().from(schema.outfitState).where(eq(schema.outfitState.id, 1)),
         db.select().from(schema.renders).orderBy(desc(schema.renders.id)),
         recentJobs(db),
         db.select().from(schema.avatarVariations).orderBy(desc(schema.avatarVariations.id)),
+        db.select().from(schema.hairstyleRefs).orderBy(desc(schema.hairstyleRefs.id)),
       ]);
       const state = stateRows[0];
       const profile = await profileToOut(ctx, profileRow);
@@ -1637,6 +1736,8 @@ export const Actions = {
         jobs: jobRows.map(jobToOut),
         variations: !profileRow || !hasSavedAvatar(profileRow) ? [] : await Promise.all(
           variationRows.filter(row => row.baseId === profileRow.baseId).map(row => variationToOut(ctx, row))),
+        hairstyleRefs: await Promise.all(
+          hairstyleRefRows.map(row => hairstyleRefToOut(ctx, row))),
       };
     },
   }),
@@ -1739,6 +1840,7 @@ export const Actions = {
       appearanceDesc: z.string().max(3000).optional(),
       hairstyle: hairstyleEnum.optional(),
       hairstyleCustom: z.string().max(500).optional(),
+      hairstyleRefId: z.number().int().positive().nullable().optional(),
       skeletonType: skeletonEnum.optional(),
       shoulderWidth: z.number().int().min(-3).max(3).optional(),
       neckLength: z.number().int().min(-3).max(3).optional(),
@@ -1757,6 +1859,25 @@ export const Actions = {
       }
       if (args.hairstyle !== undefined) set.hairstyle = args.hairstyle;
       if (args.hairstyleCustom !== undefined) set.hairstyleCustom = args.hairstyleCustom;
+      if (args.hairstyleRefId !== undefined || args.hairstyle === "photo") {
+        const existing = await loadProfile(ctx);
+        const refId = args.hairstyleRefId !== undefined
+          ? args.hairstyleRefId
+          : (existing?.hairstyleRefId ?? null);
+        if (refId === null) {
+          if (args.hairstyle === "photo") {
+            throw new Error("先に髪型の参考写真を追加してね");
+          }
+          set.hairstyleRefId = null;
+          set.hairstyleRefName = "";
+        } else {
+          const ref = await db.select().from(schema.hairstyleRefs)
+            .where(eq(schema.hairstyleRefs.id, refId)).get();
+          if (!ref) throw new Error("髪型の参考写真が見つからなかったよ");
+          set.hairstyleRefId = ref.id;
+          set.hairstyleRefName = ref.name;
+        }
+      }
       if (args.skeletonType !== undefined) set.skeletonType = args.skeletonType;
       if (args.shoulderWidth !== undefined) set.shoulderWidth = args.shoulderWidth;
       if (args.neckLength !== undefined) set.neckLength = args.neckLength;
@@ -1769,6 +1890,144 @@ export const Actions = {
       const out = await profileToOut(ctx, await loadProfile(ctx));
       if (!out) throw new Error("プロフィールの保存に失敗したよ");
       return { profile: out };
+    },
+  }),
+
+  createHairstyleRef: defineAction({
+    description:
+      "Saves a hairstyle reference photo (e.g. a celebrity or model) with a name, extracts only the hairstyle (length, parting, texture, flow, color) as an English description, and selects it as the current hairstyle; the reference person's face is never used.",
+    request: z.object({
+      image: imageArg,
+      name: z.string().trim().max(60).optional(),
+    }),
+    response: z.object({ ref: hairstyleRefOut, profile: profileOut }),
+    async handler(ctx, args) {
+      const db = database(ctx);
+      const existing = await db.select().from(schema.hairstyleRefs).all();
+      if (existing.length >= 24) {
+        throw new Error("髪型の参考写真は24枚までだよ。使わないものを削除してね");
+      }
+      const mime = checkImageMime(args.image.mimeType);
+      const key = await storeImage(ctx, "hairstyle-ref", args.image);
+      let hairDesc = "";
+      let suggestedName = "";
+      try {
+        const result = await ctx.inference.complete(
+          `This photo shows a person whose HAIRSTYLE the user wants to copy onto their own avatar. ` +
+            `Describe ONLY the hairstyle, in one dense English fragment for an image-generation prompt: hair length overall and at the fringe/sides/back, parting position and direction, fringe/bangs shape and where it falls, side and back shape (taper, undercut, layers), texture (straight/wavy/perm, strand definition), volume and silhouette, hair flow/styling direction, and hair color including any highlights or gradient. ` +
+            `Do NOT describe or identify the person: no face, facial features, age, ethnicity, body, clothing or background, and never guess who they are. ` +
+            `Also give suggestedNameJa: a short Japanese label for this hairstyle style only (e.g. "ゆるパーマ風", "センターパート風"), never a person's name. ` +
+            `Set hasHair=false only when no hair/hairstyle is visible at all.`,
+          {
+            schema: z.object({
+              hairDesc: z.string(),
+              suggestedNameJa: z.string(),
+              hasHair: z.boolean(),
+            }),
+            images: [{ dataBase64: args.image.dataBase64, mimeType: mime, caption: "hairstyle reference photo" }],
+            timeout_secs: 90,
+          },
+        );
+        const loose = result as { hairDesc?: string; description?: string; suggestedNameJa?: string; hasHair?: boolean };
+        if (loose.hasHair === false) {
+          throw new Error("髪型が写ってる写真を選んでね");
+        }
+        hairDesc = (loose.hairDesc ?? loose.description ?? "").trim();
+        suggestedName = (loose.suggestedNameJa ?? "").trim();
+      } catch (error) {
+        await ctx.blobs.delete(key).catch(() => undefined);
+        if (error instanceof Error && /[ぁ-んァ-ン一-龯]/.test(error.message)) throw error;
+        throw new Error("写真の解析に失敗したよ。髪型が大きく写った写真でもう一度試してね");
+      }
+      const name = args.name?.trim() || suggestedName || "写真の髪型";
+      const ref = await db.transaction(async tx => {
+        const [inserted] = await tx.insert(schema.hairstyleRefs)
+          .values({ name, blobKey: key, hairDesc }).returning();
+        if (!inserted) throw new Error("参考写真の保存に失敗したよ");
+        const patch = {
+          hairstyle: "photo",
+          hairstyleRefId: inserted.id,
+          hairstyleRefName: inserted.name,
+          updatedAt: new Date(),
+        };
+        await tx.insert(schema.profile).values({ id: 1, ...patch })
+          .onConflictDoUpdate({ target: schema.profile.id, set: patch }).run();
+        return inserted;
+      }, { behavior: "immediate" });
+      ctx.invalidateQueries();
+      const out = await profileToOut(ctx, await loadProfile(ctx));
+      if (!out) throw new Error("プロフィールの保存に失敗したよ");
+      return { ref: await hairstyleRefToOut(ctx, ref), profile: out };
+    },
+  }),
+
+  updateHairstyleRef: defineAction({
+    description: "Renames a saved hairstyle reference photo.",
+    request: z.object({
+      id: z.number().int().positive(),
+      name: z.string().trim().min(1).max(60),
+    }),
+    response: z.object({ ref: hairstyleRefOut }),
+    async handler(ctx, args) {
+      const db = database(ctx);
+      const ref = await db.transaction(async tx => {
+        const [updated] = await tx.update(schema.hairstyleRefs)
+          .set({ name: args.name })
+          .where(eq(schema.hairstyleRefs.id, args.id)).returning();
+        if (!updated) throw new Error("髪型の参考写真が見つからなかったよ");
+        await tx.update(schema.profile).set({ hairstyleRefName: args.name })
+          .where(eq(schema.profile.hairstyleRefId, args.id)).run();
+        await tx.update(schema.profile).set({ savedHairstyleRefName: args.name })
+          .where(eq(schema.profile.savedHairstyleRefId, args.id)).run();
+        await tx.update(schema.avatarVariations).set({ hairstyleRefName: args.name })
+          .where(eq(schema.avatarVariations.hairstyleRefId, args.id)).run();
+        await tx.update(schema.renders).set({ hairstyleRefName: args.name })
+          .where(eq(schema.renders.hairstyleRefId, args.id)).run();
+        return updated;
+      }, { behavior: "immediate" });
+      ctx.invalidateQueries();
+      return { ref: await hairstyleRefToOut(ctx, ref) };
+    },
+  }),
+
+  deleteHairstyleRef: defineAction({
+    description:
+      "Deletes a saved hairstyle reference photo. A saved avatar already wearing that hairstyle keeps it; if it was the current selection, the selection reverts to the saved hairstyle.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = database(ctx);
+      const ref = await db.transaction(async tx => {
+        if (await tx.select().from(jobs).where(openJobs).get()) {
+          throw new Error("生成中は参考写真を削除できないよ。終わってから削除してね");
+        }
+        const [deleted] = await tx.delete(schema.hairstyleRefs)
+          .where(eq(schema.hairstyleRefs.id, args.id)).returning();
+        if (!deleted) return null;
+        const profile = await tx.select().from(schema.profile).get();
+        if (profile && profile.hairstyleRefId === args.id) {
+          const revertToSaved =
+            profile.hairstyle === "photo" &&
+            hasSavedAvatar(profile) && profile.savedHairstyleRefId !== args.id;
+          await tx.update(schema.profile).set(
+            revertToSaved
+              ? {
+                  hairstyle: profile.savedHairstyle,
+                  hairstyleRefId: profile.savedHairstyleRefId,
+                  hairstyleRefName: profile.savedHairstyleRefName,
+                  updatedAt: new Date(),
+                }
+              : {
+                  ...(profile.hairstyle === "photo" ? { hairstyle: "keep" } : {}),
+                  hairstyleRefId: null, hairstyleRefName: "", updatedAt: new Date(),
+                },
+          ).where(eq(schema.profile.id, 1)).run();
+        }
+        return deleted;
+      }, { behavior: "immediate" });
+      if (ref) await ctx.blobs.delete(ref.blobKey).catch(() => undefined);
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
@@ -1832,6 +2091,8 @@ export const Actions = {
             savedAvatarAt: nextSave(profile),
             savedHairstyle: settings.hairstyle,
             savedHairstyleCustom: settings.hairstyleCustom,
+            savedHairstyleRefId: settings.hairstyleRefId,
+            savedHairstyleRefName: settings.hairstyleRefName,
             savedSkeletonType: settings.skeletonType,
             savedShoulderWidth: settings.shoulderWidth,
             savedNeckLength: settings.neckLength,
@@ -1903,6 +2164,13 @@ export const Actions = {
         throw new Error("先にアバターを保存してね。保存した顔を土台に変換するよ");
       }
       const settings = currentSettings(profile);
+      if (settings.hairstyle === "photo") {
+        const ref = settings.hairstyleRefId
+          ? await db.select().from(schema.hairstyleRefs)
+              .where(eq(schema.hairstyleRefs.id, settings.hairstyleRefId)).get()
+          : undefined;
+        if (!ref) throw new Error("髪型の参考写真が選ばれてないか、削除されてるよ。別の写真を選んでね");
+      }
       if (missingAngles(savedAvatarViewKeys(profile)).length) {
         throw new Error("先に保存アバターを12方向に拡張してください");
       }
@@ -1924,6 +2192,8 @@ export const Actions = {
             baseId: profile.baseId, settingsKey: key,
             hairstyle: settings.hairstyle,
             hairstyleCustom: settings.hairstyleCustom,
+            hairstyleRefId: settings.hairstyleRefId,
+            hairstyleRefName: settings.hairstyleRefName,
             skeletonType: settings.skeletonType,
             shoulderWidth: settings.shoulderWidth,
             neckLength: settings.neckLength,
@@ -2374,9 +2644,12 @@ export const Actions = {
           .where(eq(schema.renders.inputKey, signature)).orderBy(desc(schema.renders.id)).get();
         if (existing && (!args.forceNew || (await tx.select().from(jobs)
           .where(and(openJobs, eq(jobs.renderId, existing.id))).get()))) return existing;
+        const saved = hasSavedAvatar(profile);
         return await tx.insert(schema.renders).values({
           inputKey: signature, ...args.selection, hairstyle: effectiveHairstyle(profile),
-          baseAvatarSavedAt: hasSavedAvatar(profile) ? profile.savedAvatarAt : null,
+          hairstyleRefId: saved ? profile.savedHairstyleRefId : profile.hairstyleRefId,
+          hairstyleRefName: saved ? profile.savedHairstyleRefName : profile.hairstyleRefName,
+          baseAvatarSavedAt: saved ? profile.savedAvatarAt : null,
         }).returning().get();
       }, { behavior: "immediate" });
       const angles = missingAngles(renderViewKeys(render));
