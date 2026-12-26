@@ -1,0 +1,8 @@
+{
+  "description": "A personal virtual try-on app: the user registers their own photo, height and weight to create a look-alike avatar, uploads clothing screenshots from online shops, and generates images showing how each clothing item would look worn by them, saved in a gallery for comparison.",
+  "entry": "client/dist/index.html",
+  "name": "バーチャル試着アプリ",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "batiyarushi-zhao-apuri"
+}
